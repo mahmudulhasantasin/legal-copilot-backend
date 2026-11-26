@@ -5,7 +5,8 @@ import re
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +30,9 @@ from app.agents.qa_graph import qa_graph
 from app.services.llm_provider import get_llm
 from app.services.verifier import verifier 
 from app.services.metrics import track_event, timed_event
+from app.core.rate_limit import check_rate_limit
+from app.core.uploads import read_upload_limited
+from app.services.voice import synthesize_speech, transcribe_audio
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["Legal Chat"])
@@ -748,4 +752,76 @@ DETAILED CLAUSES ANALYSIS:
         credits_remaining=deduction.get("remaining", 0),
         credits_source=deduction.get("source", "wallet"),
         language_detected=lang
+    )
+
+
+
+# ──────────────────────────────────────────────────────────
+# VOICE MODE ENDPOINTS (STT & TTS - 0 CREDITS)
+# ──────────────────────────────────────────────────────────
+
+class VoiceTranscribeResponse(BaseModel):
+    text: str
+    language: str
+    provider: str
+    model: str
+
+
+class VoiceTtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=6000)
+    language: Optional[str] = Field(default=None, max_length=16)
+    voice: Optional[str] = Field(default=None, max_length=64)
+    rate: Optional[str] = Field(default=None, max_length=12)
+
+
+@router.post("/transcribe", response_model=VoiceTranscribeResponse)
+async def transcribe_chat_voice(
+    audio: UploadFile = File(...),
+    language: Optional[str] = Form(default=None),
+    current_user: User = Depends(get_current_user),
+):
+    """Transcribe voice input for Legal Chat using Groq Whisper with Gemini fallback (0 credits)."""
+    check_rate_limit(
+        f"voice_stt:{current_user.id}",
+        max_requests=20,
+        window_seconds=60,
+        detail="Too many voice transcriptions. Please wait a moment.",
+    )
+    max_bytes = max(1, int(settings.MAX_VOICE_UPLOAD_MB)) * 1024 * 1024
+    audio_bytes = await read_upload_limited(audio, max_bytes)
+    result = await transcribe_audio(
+        audio_bytes,
+        filename=audio.filename,
+        content_type=audio.content_type,
+        language=language,
+    )
+    return VoiceTranscribeResponse(**result)
+
+
+@router.post("/tts")
+async def synthesize_chat_speech(
+    payload: VoiceTtsRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Convert a legal chat answer to spoken MP3 audio via Microsoft Edge Neural TTS (0 credits)."""
+    check_rate_limit(
+        f"voice_tts:{current_user.id}",
+        max_requests=30,
+        window_seconds=60,
+        detail="Too many read-aloud requests. Please wait a moment.",
+    )
+    tts_result = await synthesize_speech(
+        payload.text,
+        language=payload.language,
+        voice=payload.voice,
+        rate=payload.rate,
+    )
+    return Response(
+        content=tts_result["audio_bytes"],
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "X-TTS-Voice": tts_result["voice"],
+            "X-TTS-Language": tts_result["language"],
+        },
     )

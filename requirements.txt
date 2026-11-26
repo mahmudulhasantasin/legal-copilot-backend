@@ -50,3 +50,6 @@ apscheduler>=3.10.0
 python-dotenv>=1.0.1
 requests>=2.32.0
 httpx>=0.27.0
+
+# Voice Mode (Microsoft Edge Neural TTS; STT uses groq / google-genai above)
+edge-tts>=7.0.0

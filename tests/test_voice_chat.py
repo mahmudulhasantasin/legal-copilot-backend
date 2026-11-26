@@ -1,0 +1,234 @@
+"""
+Voice Mode (STT + TTS) tests for Legal Chat.
+
+Tests audio upload validation, language normalization, Markdown->TTS text
+cleaning, Groq->Gemini STT fallback, Edge TTS synthesis, and chat voice endpoints
+using mocks (no live API calls or database required).
+"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import HTTPException
+from starlette.datastructures import UploadFile
+import io
+
+from app.api.chat import VoiceTtsRequest, synthesize_chat_speech, transcribe_chat_voice
+from app.models.user import SubscriptionTier, User, UserRole
+from app.services import voice as voice_svc
+
+
+def _make_user(user_id: int = 101) -> User:
+    return User(
+        id=user_id,
+        email="voice-test@example.com",
+        hashed_password="x",
+        full_name="Voice Tester",
+        role=UserRole.GENERAL,
+        subscription_tier=SubscriptionTier.FREE,
+        is_active=True,
+        is_verified=True,
+    )
+
+
+def test_normalize_audio_upload_accepts_browser_codecs():
+    name, mime = voice_svc.normalize_audio_upload("clip.webm", "audio/webm;codecs=opus")
+    assert name == "clip.webm"
+    assert mime == "audio/webm"
+
+    name2, mime2 = voice_svc.normalize_audio_upload("safari.m4a", "audio/mp4")
+    assert name2 == "safari.m4a"
+    assert mime2 == "audio/mp4"
+
+    name3, mime3 = voice_svc.normalize_audio_upload("note.opus", "audio/ogg;codecs=opus")
+    assert name3 == "note.ogg"
+    assert mime3 == "audio/ogg"
+
+
+def test_normalize_audio_upload_rejects_unsupported_formats():
+    with pytest.raises(HTTPException) as exc:
+        voice_svc.normalize_audio_upload("payload.exe", "application/octet-stream")
+    assert exc.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc2:
+        voice_svc.normalize_audio_upload("notes.txt", "text/plain")
+    assert exc2.value.status_code == 400
+
+
+def test_normalize_stt_language_variants():
+    assert voice_svc.normalize_stt_language(None) is None
+    assert voice_svc.normalize_stt_language("auto") is None
+    assert voice_svc.normalize_stt_language("bn-BD") == "bn"
+    assert voice_svc.normalize_stt_language("en-US") == "en"
+
+    with pytest.raises(HTTPException) as exc:
+        voice_svc.normalize_stt_language("fr")
+    assert exc.value.status_code == 400
+
+
+def test_prepare_text_for_tts_strips_markdown_and_keeps_bengali():
+    raw = (
+        "### আইনি বিশ্লেষণ\n\n"
+        "**বাংলাদেশ শ্রম আইন, ২০০৬** অনুযায়ী [ধারা ২৬](https://bdlaws.minlaw.gov.bd/act-952.html) প্রযোজ্য।\n"
+        "- নোটিশ সময়কাল: `120 days`\n"
+        "https://example.com/ignore-raw-url"
+    )
+    cleaned = voice_svc.prepare_text_for_tts(raw)
+    assert "###" not in cleaned
+    assert "**" not in cleaned
+    assert "https://" not in cleaned
+    assert "বাংলাদেশ শ্রম আইন, ২০০৬" in cleaned
+    assert "ধারা ২৬" in cleaned
+    assert "120 days" in cleaned
+
+
+def test_resolve_tts_voice_and_rate_validation():
+    v_bn, l_bn = voice_svc.resolve_tts_voice("চুক্তি আইন ১৮৭২ এর ধারা ২৭")
+    assert v_bn == "bn-BD-NabanitaNeural"
+    assert l_bn == "bn"
+
+    v_bn_male, _ = voice_svc.resolve_tts_voice("আইনি পরামর্শ", voice="male")
+    assert v_bn_male == "bn-BD-PradeepNeural"
+
+    v_en, l_en = voice_svc.resolve_tts_voice("Section 27 of the Contract Act 1872.")
+    assert v_en == "en-US-AriaNeural"
+    assert l_en == "en"
+
+    assert voice_svc.normalize_tts_rate("+15%") == "+15%"
+    with pytest.raises(HTTPException) as exc:
+        voice_svc.normalize_tts_rate("+99%")
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_uses_groq_whisper(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_STT_MODEL", "whisper-large-v3-turbo")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "")
+
+    mock_create = AsyncMock(
+        return_value=SimpleNamespace(
+            text="চাকরি থেকে নোটিশ ছাড়া বরখাস্ত করলে কী প্রতিকার আছে?",
+            language="bn",
+        )
+    )
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client.audio.transcriptions.create = mock_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_client))
+
+    res = await voice_svc.transcribe_audio(
+        b"OggS" + b"\x00" * 256,
+        filename="query.webm",
+        content_type="audio/webm;codecs=opus",
+    )
+    assert res["provider"] == "groq"
+    assert res["model"] == "whisper-large-v3-turbo"
+    assert res["language"] == "bn"
+    assert "বরখাস্ত" in res["text"]
+    assert mock_create.await_args.kwargs["model"] == "whisper-large-v3-turbo"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_falls_back_to_gemini_when_groq_fails(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
+
+    mock_create = AsyncMock(side_effect=RuntimeError("429 Rate limit reached"))
+    mock_groq_client = MagicMock()
+    mock_groq_client.__aenter__ = AsyncMock(return_value=mock_groq_client)
+    mock_groq_client.__aexit__ = AsyncMock(return_value=None)
+    mock_groq_client.audio.transcriptions.create = mock_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_groq_client))
+
+    mock_gen = AsyncMock(
+        return_value=SimpleNamespace(text="What does Section 27 of Contract Act say?")
+    )
+    mock_gemini_client = MagicMock()
+    mock_gemini_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_gemini_client)),
+    )
+
+    res = await voice_svc.transcribe_audio(
+        b"RIFF" + b"\x00" * 256,
+        filename="query.wav",
+        content_type="audio/wav",
+    )
+    assert res["provider"] == "gemini"
+    assert res["model"] == "gemini-3.5-flash-lite"
+    assert res["language"] == "en"
+    assert "Section 27" in res["text"]
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_rejects_empty_clip():
+    with pytest.raises(HTTPException) as exc:
+        await voice_svc.transcribe_audio(b"123", filename="empty.webm")
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_synthesize_speech_with_mock_edge_tts(monkeypatch):
+    captured = {}
+
+    class FakeCommunicate:
+        def __init__(self, text, voice, rate="+0%"):
+            captured["text"] = text
+            captured["voice"] = voice
+            captured["rate"] = rate
+
+        async def stream(self):
+            yield {"type": "audio", "data": b"ID3"}
+            yield {"type": "WordBoundary", "data": None}
+            yield {"type": "audio", "data": b"\xff\xfb\x90"}
+
+    monkeypatch.setattr(voice_svc, "edge_tts", SimpleNamespace(Communicate=FakeCommunicate))
+
+    res = await voice_svc.synthesize_speech("**বাংলাদেশের সংবিধান** অনুযায়ী মৌলিক অধিকার।")
+    assert res["voice"] == "bn-BD-NabanitaNeural"
+    assert res["language"] == "bn"
+    assert res["audio_bytes"] == b"ID3\xff\xfb\x90"
+    assert "**" not in captured["text"]
+
+
+@pytest.mark.asyncio
+async def test_synthesize_speech_returns_503_when_edge_tts_missing(monkeypatch):
+    monkeypatch.setattr(voice_svc, "edge_tts", None)
+    with pytest.raises(HTTPException) as exc:
+        await voice_svc.synthesize_speech("Hello legal world")
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_chat_voice_endpoints_enforce_size_and_return_responses(monkeypatch):
+    user = _make_user(user_id=777)
+
+    # Oversized upload -> 413
+    monkeypatch.setattr(voice_svc.settings, "MAX_VOICE_UPLOAD_MB", 1)
+    big_file = UploadFile(
+        file=io.BytesIO(b"a" * (1024 * 1024 + 64)),
+        filename="too-big.webm",
+        headers={"content-type": "audio/webm"},
+    )
+    with pytest.raises(HTTPException) as exc:
+        await transcribe_chat_voice(audio=big_file, language="auto", current_user=user)
+    assert exc.value.status_code == 413
+
+    # Valid TTS endpoint call
+    async def fake_tts(text, language=None, voice=None, rate=None):
+        return {"audio_bytes": b"FAKE_MP3", "voice": "en-US-AriaNeural", "language": "en"}
+
+    monkeypatch.setattr("app.api.chat.synthesize_speech", fake_tts)
+    tts_resp = await synthesize_chat_speech(
+        payload=VoiceTtsRequest(text="Section 27 makes restraint of trade void."),
+        current_user=user,
+    )
+    assert tts_resp.media_type == "audio/mpeg"
+    assert tts_resp.body == b"FAKE_MP3"
+    assert tts_resp.headers["X-TTS-Voice"] == "en-US-AriaNeural"
