@@ -213,11 +213,47 @@ def is_enterprise_admin(user: "User") -> bool:
 
 _BENGALI_RANGE = re.compile(r"[\u0980-\u09FF]")
 
+# Unambiguous Romanized Bengali (Banglish) vocabulary — intentionally excludes
+# valid English words like "she", "age", "tar", "pore", "pare", "hole", "bad", "sob".
 _BANGLISH_MARKERS = {
-    "ami", "tumi", "she", "se", "apni", "chakri", "taka", "kaj",
-    "bhai", "ki", "keno", "kothay", "korbo", "hobe", "diye",
-    "theke", "kotha", "bolo", "bolun", "hoy", "hoyni", "korle",
-    "korte", "kore", "kora", "chai", "lage", "lagbe", "dorkar",
+    "ami", "amr", "amar", "amake", "amader", "tumi", "tomar", "tomake",
+    "apni", "apnar", "apnake", "tader", "amra", "tomra", "eta", "etar",
+    "ota", "otay", "egulo", "ogulo", "keu", "kew", "kake", "kader",
+    "ki", "keno", "kothay", "kothai", "kokhon", "kivabe", "kibhabe",
+    "koto", "kototuku", "kina", "naki", "jodi", "tahole", "kintu", "ebong",
+    "tobe", "jodio", "kenona", "ekhon", "ekhn", "akhon", "abar", "arekta",
+    "korbo", "korbe", "korben", "korche", "kortese", "korse", "koreche",
+    "koresi", "korechi", "korle", "korlen", "korte", "kora", "kore", "kori",
+    "koraisilo", "koriyeche", "hobe", "hobena", "hoye", "hoyeche", "hoise",
+    "hoyese", "hoy", "hoyni", "holo", "hote", "thakle", "thake", "thakbe",
+    "thakben", "pabo", "pabe", "paben", "pacchi", "pawa", "paoar", "paoya",
+    "parbo", "parbe", "parben", "pari", "parina", "parena", "dite", "diye",
+    "diyeche", "dise", "dilo", "dibo", "dibe", "dicche", "ditese", "deya",
+    "dewa", "debo", "nibo", "nibe", "nicche", "niye", "neya", "newa",
+    "gese", "geche", "jabe", "jabena", "jaoar", "jawar", "asche", "asbe",
+    "ashbe", "ache", "ase", "achhe", "chilo", "chhilo", "nai", "nei",
+    "lagbe", "lage", "lagse", "chai", "chaichi", "chacche", "bolo", "bolun",
+    "bolen", "bolte", "bolse", "bolche", "jante", "janen", "jani", "janina",
+    "bojte", "bujhte", "bujhi", "bujhina", "boja", "bujha",
+    "theke", "thekey", "jonno", "jonyo", "jonne", "chara", "chhara", "charai",
+    "sathe", "shathe", "kache", "kachhe", "moddhe", "modhye", "bepare",
+    "bishoye", "somporke", "shomporke", "onujayi", "onushare", "kotha",
+    "kono", "kichu", "ekta", "akta", "shob", "bhalo", "valo", "thik", "tik",
+    "kharap", "obostha", "obosta", "kemon", "somossa", "shomossha", "dorkar",
+    "taka", "poisha", "bochor", "ghonta", "chakri", "kaj", "bhai", "baba",
+    "bariwala", "basha", "basa", "jomi", "jomin", "dokhol", "ferot",
+    "bhara", "vara", "ain", "ayin", "dhara", "dharay", "onucched", "mamla",
+    "ukil", "adalot", "thana", "thanay", "chukti", "vongo", "shasti", "sasti",
+    "jamin", "protikar", "khotipuron", "beton", "protarona", "khun", "churi",
+    "talaq", "talak", "denmohor", "khorposh", "kabinnama", "kabinnamay",
+    "harai", "badhyotamulok", "icchay", "nijer", "upay", "khoroch", "khule",
+    "baje", "banglish",
+}
+
+# Weak/ambiguous words (like "ba", "na", "ar", "pare", "moto") that only count
+# alongside at least one unambiguous Banglish marker.
+_BANGLISH_CONTEXT_MARKERS = {
+    "ba", "na", "ar", "pare", "moto", "hole", "bangla", "er", "ta", "ti", "e", "to",
 }
 
 
@@ -226,10 +262,6 @@ def detect_language(text: str) -> str:
         return "en"
 
     bengali_chars = len(_BENGALI_RANGE.findall(text))
-    total_chars = len(text)
-
-    if bengali_chars > total_chars * 0.3:
-        return "bn"
     if bengali_chars > 0:
         return "bn"
 
@@ -237,8 +269,12 @@ def detect_language(text: str) -> str:
     if not words:
         return "en"
     hits = sum(1 for w in words if w in _BANGLISH_MARKERS)
-    if hits / len(words) >= 0.2:
+    if hits >= 2 or (hits == 1 and len(words) <= 5) or (hits / len(words) >= 0.2):
         return "banglish"
+    if hits >= 1:
+        context_hits = sum(1 for w in words if w in _BANGLISH_CONTEXT_MARKERS)
+        if (hits + context_hits) >= 3 or (hits + context_hits) / len(words) >= 0.2:
+            return "banglish"
 
     return "en"
 

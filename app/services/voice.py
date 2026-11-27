@@ -1,5 +1,6 @@
-"""Voice Mode service: Speech-to-Text (Groq Whisper + Gemini fallback) and TTS (Microsoft Edge Neural)."""
+"""Voice Mode service: Speech-to-Text (Gemini Multimodal + Groq Whisper) and TTS (Microsoft Edge Neural)."""
 
+import asyncio
 import logging
 import os
 import re
@@ -33,12 +34,43 @@ except ImportError:  # pragma: no cover - optional until pip install edge-tts
 
 MIN_AUDIO_BYTES = 128
 MAX_TTS_CHARS = 4000
+GEMINI_STT_TIMEOUT_S = 25.0
 
-LEGAL_STT_PROMPT = (
-    "Bangladesh law, Contract Act 1872, Bangladesh Labour Act 2006, "
-    "Penal Code 1860, CrPC, CPC, Specific Relief Act, section, dhara, "
-    "ধারা, আইন, চুক্তি, বিধি, হাইকোর্ট।"
+LEGAL_STT_PROMPT_BN = (
+    "বাংলাদেশের আইন, ধারা, অনুচ্ছেদ, চুক্তি, মামলা, নোটিশ, জামিন, "
+    "শ্রম আইন ২০০৬, দণ্ডবিধি ১৮৬০, ফৌজদারি কার্যবিধি, দেওয়ানি কার্যবিধি, "
+    "Contract Act 1872, Labour Act, Penal Code, Section 138।"
 )
+LEGAL_STT_PROMPT_AUTO = (
+    "বাংলাদেশের আইন, ধারা, চুক্তি, মামলা, নোটিশ, জামিন। "
+    "Bangladesh law, Contract Act 1872, Bangladesh Labour Act 2006, "
+    "Penal Code 1860, CrPC, CPC, Specific Relief Act, Section 138."
+)
+LEGAL_STT_PROMPT_EN = (
+    "Bangladesh law, Contract Act 1872, Bangladesh Labour Act 2006, "
+    "Penal Code 1860, CrPC, CPC, Specific Relief Act, "
+    "Negotiable Instruments Act Section 138."
+)
+LEGAL_STT_PROMPT = LEGAL_STT_PROMPT_AUTO
+
+_BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF]")
+_DISALLOWED_GROQ_SCRIPT_RE = re.compile(
+    r"[\u0400-\u04FF\u0600-\u06FF\u0900-\u097F\u0A00-\u0DFF\u0E00-\u0E7F\u4E00-\u9FFF]"
+)
+_SUSPICIOUS_GROQ_LANGS = {
+    "hi", "hindi", "ur", "urdu", "ar", "arabic", "ne", "nepali",
+    "mr", "marathi", "pa", "punjabi", "as", "assamese", "sd", "sindhi",
+    "ps", "pashto", "fa", "persian", "id", "indonesian", "ms", "malay",
+}
+_SILENCE_MARKERS = {
+    "", "empty string", "(empty string)", "[empty]", "(silence)",
+    "[silence]", "silence", "none", "null", "n/a",
+}
+_WHISPER_HALLUCINATIONS = {
+    "thank you", "thank you.", "thanks for watching", "thanks for watching.",
+    "thank you for watching", "thank you for watching.", "you", "bye", "bye.",
+    "subscribe", "subtitles by", "...", "ধন্যবাদ", "ধন্যবাদ।",
+}
 
 ALLOWED_AUDIO_EXTENSIONS = {
     ".webm",
@@ -130,6 +162,10 @@ def normalize_audio_upload(
 
     if not ext:
         ext = MIME_TO_EXT.get(clean_mime, ".webm")
+    elif clean_mime and clean_mime in MIME_TO_EXT:
+        expected_mime = "audio/webm" if clean_mime == "video/webm" else clean_mime
+        if EXT_TO_MIME.get(ext) != expected_mime:
+            ext = MIME_TO_EXT[clean_mime]
 
     resolved_mime = EXT_TO_MIME.get(ext, "audio/webm")
     if clean_mime and clean_mime in MIME_TO_EXT:
@@ -147,7 +183,7 @@ def normalize_stt_language(language: Optional[str]) -> Optional[str]:
     val = language.strip().lower()
     if not val or val == "auto":
         return None
-    if val in ("bn", "bengali", "bangla") or val.startswith("bn-"):
+    if val in ("bn", "bengali", "bangla", "banglish") or val.startswith("bn-"):
         return "bn"
     if val in ("en", "english") or val.startswith("en-"):
         return "en"
@@ -155,6 +191,95 @@ def normalize_stt_language(language: Optional[str]) -> Optional[str]:
         status_code=400,
         detail="Unsupported language hint. Use 'auto', 'bn', or 'en'.",
     )
+
+
+def _clean_transcript_text(text: Optional[str]) -> str:
+    cleaned = (text or "").strip()
+    if len(cleaned) >= 2 and (
+        (cleaned[0] == '"' and cleaned[-1] == '"')
+        or (cleaned[0] == "'" and cleaned[-1] == "'")
+    ):
+        cleaned = cleaned[1:-1].strip()
+    lowered = cleaned.lower()
+    if lowered in _SILENCE_MARKERS or lowered in _WHISPER_HALLUCINATIONS:
+        return ""
+    return cleaned
+
+
+def _select_groq_prompt(language: Optional[str]) -> str:
+    if language == "bn":
+        return LEGAL_STT_PROMPT_BN
+    if language == "en":
+        return LEGAL_STT_PROMPT_EN
+    return LEGAL_STT_PROMPT_AUTO
+
+
+def _is_suspicious_groq_result(
+    text: str,
+    raw_lang: str,
+    norm_lang: Optional[str],
+) -> Optional[str]:
+    if not text:
+        return "empty or hallucinated transcript"
+    if _DISALLOWED_GROQ_SCRIPT_RE.search(text):
+        return "disallowed non-Bengali script detected"
+    if norm_lang != "en" and raw_lang in _SUSPICIOUS_GROQ_LANGS:
+        return f"suspicious Whisper language '{raw_lang}'"
+    if norm_lang == "bn" and not _BENGALI_CHAR_RE.search(text):
+        latin_words = re.findall(r"[A-Za-z]+", text)
+        if len(latin_words) >= 2:
+            return "missing Bengali script for 'bn' hint"
+    return None
+
+
+def _build_gemini_stt_prompt(language: Optional[str]) -> str:
+    if language == "bn":
+        lang_instruction = (
+            "The speaker is in Bangladesh speaking Bengali or Banglish "
+            "(Bengali mixed with English words and Bangladesh legal terminology). "
+            "Write all Bengali words in standard Bengali script (বাংলা), and keep "
+            "spoken English words, statute titles, acronyms, and numbers accurately in "
+            "English (e.g., Contract Act 1872, Labour Act, Penal Code, CrPC, CPC, "
+            "Section 138, notice, termination, bail, cheque dishonour)."
+        )
+    elif language == "en":
+        lang_instruction = (
+            "The speaker is primarily using English (possibly with Bangladesh legal "
+            "terms, section numbers, or names). Transcribe spoken English accurately."
+        )
+    else:
+        lang_instruction = (
+            "The speaker is likely in Bangladesh and may speak Bengali (বাংলা), "
+            "Banglish (mixed Bengali and English code-switching in the same sentence), "
+            "or English. Detect the language naturally: write spoken Bengali words in "
+            "clean standard Bengali script (বাংলা) and keep spoken English words, "
+            "legal Act names, acronyms, and section numbers in English (for example: "
+            "'আমার employer notice ছাড়া চাকরি থেকে বাদ দিয়েছে, Labour Act-এর কোন ধারা প্রযোজ্য?' "
+            "or 'Section 138 অনুযায়ী cheque dishonour হলে কী শাস্তি হয়?'). "
+            "If the entire query is in English, write it in clean English."
+        )
+
+    return (
+        "Transcribe the following spoken legal query accurately and verbatim without "
+        "translating or answering the question. "
+        f"{lang_instruction} "
+        "Never transliterate Bengali speech into Hindi, Devanagari, Urdu, or Arabic script. "
+        "Return ONLY the plain transcript text with no commentary, quotes, or markdown. "
+        "If there is only silence, breathing, or unintelligible background noise, return an empty string."
+    )
+
+
+def _resolve_stt_provider_order(norm_lang: Optional[str]) -> tuple[str, ...]:
+    pref = (_resolve_setting("STT_PROVIDER") or "auto").lower()
+    if pref == "gemini":
+        return ("gemini", "groq")
+    if pref == "groq":
+        return ("groq", "gemini")
+    # Default "auto": Gemini multimodal handles Bangla & Banglish code-switching far more
+    # accurately than distilled Whisper; use Groq fast-path only when explicitly 'en'.
+    if norm_lang == "en":
+        return ("groq", "gemini")
+    return ("gemini", "groq")
 
 
 async def _transcribe_with_groq(
@@ -171,7 +296,7 @@ async def _transcribe_with_groq(
         "model": stt_model,
         "file": (safe_filename, audio_bytes),
         "response_format": "verbose_json",
-        "prompt": LEGAL_STT_PROMPT,
+        "prompt": _select_groq_prompt(language),
         "temperature": 0.0,
     }
     if language:
@@ -180,7 +305,7 @@ async def _transcribe_with_groq(
     async with AsyncGroq(api_key=groq_key, timeout=30.0, max_retries=1) as client:
         resp = await client.audio.transcriptions.create(**kwargs)
 
-    text = (getattr(resp, "text", None) or "").strip()
+    text = _clean_transcript_text(getattr(resp, "text", None))
     raw_lang = (getattr(resp, "language", None) or "").strip().lower()
     return {
         "text": text,
@@ -203,37 +328,34 @@ async def _transcribe_with_gemini(
     for candidate in (
         _resolve_setting("GEMINI_PRIMARY_MODEL") or _resolve_setting("GEMINI_MODEL") or "gemini-3.5-flash-lite",
         _resolve_setting("GEMINI_SECONDARY_MODEL") or "gemini-3-flash-preview",
+        _resolve_setting("GEMINI_TERTIARY_MODEL") or "gemini-3.1-flash-lite",
     ):
         if candidate and candidate not in models_to_try:
             models_to_try.append(candidate)
 
-    lang_instruction = (
-        "The speaker is primarily using Bengali (possibly with English legal terms)."
-        if language == "bn"
-        else "The speaker is primarily using English (possibly with Bangladesh legal terms)."
-        if language == "en"
-        else "Detect whether the speaker is using Bengali, English, or mixed Banglish/English."
-    )
-    prompt = (
-        "Transcribe the following spoken legal query accurately and verbatim. "
-        f"{lang_instruction} "
-        "Write Bengali speech in standard Bengali script and English words/statutes "
-        "(such as Contract Act, Labour Act, Penal Code, Section numbers) accurately. "
-        "Return ONLY the plain transcript text with no commentary, quotes, or markdown. "
-        "If there is only silence or unintelligible noise, return an empty string."
-    )
-
+    prompt = _build_gemini_stt_prompt(language)
     client = genai.Client(api_key=gemini_key)
     audio_part = genai_types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
+    config = (
+        genai_types.GenerateContentConfig(temperature=0.0)
+        if hasattr(genai_types, "GenerateContentConfig")
+        else None
+    )
     last_exc: Optional[Exception] = None
 
     for model_name in models_to_try:
         try:
-            response = await client.aio.models.generate_content(
-                model=model_name,
-                contents=[prompt, audio_part],
+            gen_kwargs: Dict[str, Any] = {
+                "model": model_name,
+                "contents": [prompt, audio_part],
+            }
+            if config is not None:
+                gen_kwargs["config"] = config
+            response = await asyncio.wait_for(
+                client.aio.models.generate_content(**gen_kwargs),
+                timeout=GEMINI_STT_TIMEOUT_S,
             )
-            text = (getattr(response, "text", None) or "").strip()
+            text = _clean_transcript_text(getattr(response, "text", None))
             return {
                 "text": text,
                 "provider": "gemini",
@@ -255,8 +377,8 @@ async def transcribe_audio(
     language: Optional[str] = None,
 ) -> Dict[str, str]:
     """
-    Transcribe voice audio using Groq Whisper (`whisper-large-v3-turbo`)
-    with automatic fallback to Gemini multimodal audio transcription.
+    Transcribe voice audio using Gemini multimodal STT (primary for Bangla/Banglish/auto)
+    and Groq Whisper (`whisper-large-v3-turbo`, primary for explicit English or fallback).
     """
     if len(audio_bytes) < MIN_AUDIO_BYTES:
         raise HTTPException(status_code=400, detail="Audio recording is empty or too short.")
@@ -264,21 +386,50 @@ async def transcribe_audio(
     safe_filename, clean_mime = normalize_audio_upload(filename, content_type)
     norm_lang = normalize_stt_language(language)
 
+    groq_ready = bool(_resolve_setting("GROQ_API_KEY") and AsyncGroq is not None)
+    gemini_ready = bool(
+        _resolve_setting("GEMINI_API_KEY", fallback_env="GOOGLE_API_KEY")
+        and genai is not None
+        and genai_types is not None
+    )
+    provider_order = _resolve_stt_provider_order(norm_lang)
+
     result: Optional[Dict[str, Any]] = None
-    groq_key = _resolve_setting("GROQ_API_KEY")
-    gemini_key = _resolve_setting("GEMINI_API_KEY", fallback_env="GOOGLE_API_KEY")
+    fallback_groq_result: Optional[Dict[str, Any]] = None
+    tried_providers: set[str] = set()
 
-    if groq_key and AsyncGroq is not None:
-        try:
-            result = await _transcribe_with_groq(audio_bytes, safe_filename, norm_lang)
-        except Exception as exc:
-            logger.warning(f"[Voice STT] Groq Whisper failed, attempting Gemini fallback: {exc}")
+    for provider in provider_order:
+        if provider == "gemini" and gemini_ready:
+            tried_providers.add("gemini")
+            try:
+                result = await _transcribe_with_gemini(audio_bytes, clean_mime, norm_lang)
+                break
+            except Exception as exc:
+                logger.warning(f"[Voice STT] Gemini STT failed, attempting fallback: {exc}")
+        elif provider == "groq" and groq_ready:
+            tried_providers.add("groq")
+            try:
+                candidate = await _transcribe_with_groq(audio_bytes, safe_filename, norm_lang)
+                suspicious_reason = _is_suspicious_groq_result(
+                    candidate["text"],
+                    candidate["raw_language"],
+                    norm_lang,
+                )
+                can_retry_gemini = gemini_ready and "gemini" not in tried_providers
+                if suspicious_reason and can_retry_gemini:
+                    logger.warning(
+                        f"[Voice STT] Groq result suspicious ({suspicious_reason}); retrying with Gemini."
+                    )
+                    if candidate["text"] and not _DISALLOWED_GROQ_SCRIPT_RE.search(candidate["text"]):
+                        fallback_groq_result = candidate
+                    continue
+                result = candidate
+                break
+            except Exception as exc:
+                logger.warning(f"[Voice STT] Groq Whisper failed, attempting fallback: {exc}")
 
-    if result is None and gemini_key and genai is not None:
-        try:
-            result = await _transcribe_with_gemini(audio_bytes, clean_mime, norm_lang)
-        except Exception as exc:
-            logger.error(f"[Voice STT] Gemini fallback failed: {exc}")
+    if result is None and fallback_groq_result is not None:
+        result = fallback_groq_result
 
     if result is None:
         raise HTTPException(
@@ -320,7 +471,10 @@ def prepare_text_for_tts(text: str, max_chars: int = MAX_TTS_CHARS) -> str:
     cleaned = re.sub(r"(?m)^\s*[-*•]\s+", "", cleaned)
     cleaned = re.sub(r"(?m)^\s*\|?[-:\s|]+\|?\s*$", "", cleaned)
     cleaned = cleaned.replace("|", ", ")
+    sec_word = "ধারা" if _BENGALI_CHAR_RE.search(cleaned) else "Section"
+    cleaned = re.sub(r"§\s*", f"{sec_word} ", cleaned)
     cleaned = re.sub(r"(\*\*|__|\*|_|~~)", "", cleaned)
+    cleaned = re.sub(r"([^\s.।!?:;,])\n+", r"\1. ", cleaned)
     cleaned = re.sub(r"\n{2,}", ". ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
@@ -329,7 +483,8 @@ def prepare_text_for_tts(text: str, max_chars: int = MAX_TTS_CHARS) -> str:
         last_space = truncated.rfind(" ")
         if last_space > max_chars // 2:
             truncated = truncated[:last_space]
-        cleaned = f"{truncated.rstrip(' ,;:-')}."
+        stripped = truncated.rstrip(" ,;:-")
+        cleaned = stripped if stripped.endswith((".", "।", "!", "?")) else f"{stripped}."
 
     return cleaned
 

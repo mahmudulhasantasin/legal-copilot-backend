@@ -41,7 +41,8 @@ class Settings(BaseSettings):
     MAX_AVATAR_UPLOAD_MB: int = int(os.getenv("MAX_AVATAR_UPLOAD_MB", "5"))
     MAX_VOICE_UPLOAD_MB: int = int(os.getenv("MAX_VOICE_UPLOAD_MB", "10"))
 
-    # Voice Mode (Groq Whisper STT + Microsoft Edge TTS)
+    # Voice Mode (Gemini Multimodal + Groq Whisper STT, Microsoft Edge TTS)
+    STT_PROVIDER: str = os.getenv("STT_PROVIDER", "auto")
     GROQ_STT_MODEL: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
     TTS_DEFAULT_VOICE_BN: str = os.getenv("TTS_DEFAULT_VOICE_BN", "bn-BD-NabanitaNeural")
     TTS_DEFAULT_VOICE_EN: str = os.getenv("TTS_DEFAULT_VOICE_EN", "en-US-AriaNeural")

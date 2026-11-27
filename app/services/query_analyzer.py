@@ -19,10 +19,13 @@ class AnalyzedQuery(BaseModel):
 
 
 _SEC_LIST = re.compile(
-    r"(?:ধারাসমূহ|ধারা|সেকশন|sections?|sec\.?)[\s\-:]*((?:[0-9]+[A-Za-zক-চ]?(?:\s*(?:,|ও|এবং|and|&)\s*)?)+)",
+    r"(?:ধারাসমূহ|ধারা|অনুচ্ছেদ|সেকশন|sections?|sec\.?|articles?|dhara[ry]?|onucched)[\s\-:]*((?:[0-9]+[A-Za-zক-চ]?(?:\s*(?:,|ও|এবং|&|\s+(?:and|ebong|ar|o)\s+)\s*)?)+)",
     re.IGNORECASE,
 )
-_SEC_POSTFIX = re.compile(r"([0-9]+[A-Za-zক-চ]?)\s*(?:নং\s*)?ধারা")
+_SEC_POSTFIX = re.compile(
+    r"([0-9]+[A-Za-zক-চ]?)\s*(?:নং\s*|no\.?\s*)?(?:ধারা|অনুচ্ছেদ|dhara[ry]?|onucched)",
+    re.IGNORECASE,
+)
 _NUM = re.compile(r"[0-9]+[A-Za-zক-চ]?")
 
 
@@ -95,17 +98,17 @@ def _fallback(user_query: str, explicit: List[str]) -> AnalyzedQuery:
     inferred_secs = []
     q_lower = user_query.lower()
     
-    if any(k in q_lower for k in ("constitution", "সংবিধান", "মৌলিক অধিকার", "fundamental rights")):
+    if any(k in q_lower for k in ("constitution", "সংবিধান", "মৌলিক অধিকার", "fundamental rights", "songbidhan", "onucched")):
         detected_acts.append("Constitution")
-    if any(k in q_lower for k in ("contract", "চুক্তি", "vhong", "ভঙ্গ", "agreement")):
+    if any(k in q_lower for k in ("contract", "চুক্তি", "chukti", "vhong", "vongo", "ভঙ্গ", "agreement", "bond")):
         detected_acts.append("Contract Act")
-    if any(k in q_lower for k in ("labour", "labor", "শ্রম", "chakri", "চাকরি", "বেতন", "শ্রমিক", "ছাঁটাই")):
+    if any(k in q_lower for k in ("labour", "labor", "শ্রম", "chakri", "চাকরি", "বেতন", "beton", "শ্রমিক", "ছাঁটাই", "terminate", "notice")):
         detected_acts.append("Labour Act")
-    if any(k in q_lower for k in ("penal", "crime", "শাস্তি", "খুন", "চুরি", "প্রতারণা", "হুমকি", "মারামারি", "mere", "fel", "হত্যা", "হত্যাকাণ্ড")):
+    if any(k in q_lower for k in ("penal", "crime", "শাস্তি", "খুন", "চুরি", "প্রতারণা", "protarona", "হুমকি", "মারামারি", "mere", "fel", "khun", "churi", "হত্যা", "হত্যাকাণ্ড")):
         detected_acts.append("Penal Code")
-    if any(k in q_lower for k in ("bail", "arrest", "জামিন", "গ্রেপ্তার", "মামলা", "থানা", "জিডি", "এজাহার")):
+    if any(k in q_lower for k in ("bail", "arrest", "জামিন", "jamin", "গ্রেপ্তার", "মামলা", "mamla", "থানা", "thana", "জিডি", "gd", "এজাহার", "fir")):
         detected_acts.append("Code of Criminal Procedure")
-    if any(k in q_lower for k in ("cheque", "চেক", "ডিজঅনার", "dishonor", "dishonour")):
+    if any(k in q_lower for k in ("cheque", "check", "চেক", "ডিজঅনার", "dishonor", "dishonour", "bounce")):
         detected_acts.append("Negotiable Instruments Act")
         inferred_secs.append("138")
 

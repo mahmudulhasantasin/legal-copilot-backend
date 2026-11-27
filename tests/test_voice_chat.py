@@ -15,7 +15,9 @@ from starlette.datastructures import UploadFile
 import io
 
 from app.api.chat import VoiceTtsRequest, synthesize_chat_speech, transcribe_chat_voice
+from app.core.security import detect_language
 from app.models.user import SubscriptionTier, User, UserRole
+from app.services import query_analyzer as qa_svc
 from app.services import voice as voice_svc
 
 
@@ -45,6 +47,10 @@ def test_normalize_audio_upload_accepts_browser_codecs():
     assert name3 == "note.ogg"
     assert mime3 == "audio/ogg"
 
+    name4, mime4 = voice_svc.normalize_audio_upload("voice.webm", "audio/mp4")
+    assert name4 == "voice.m4a"
+    assert mime4 == "audio/mp4"
+
 
 def test_normalize_audio_upload_rejects_unsupported_formats():
     with pytest.raises(HTTPException) as exc:
@@ -60,11 +66,31 @@ def test_normalize_stt_language_variants():
     assert voice_svc.normalize_stt_language(None) is None
     assert voice_svc.normalize_stt_language("auto") is None
     assert voice_svc.normalize_stt_language("bn-BD") == "bn"
+    assert voice_svc.normalize_stt_language("banglish") == "bn"
     assert voice_svc.normalize_stt_language("en-US") == "en"
 
     with pytest.raises(HTTPException) as exc:
         voice_svc.normalize_stt_language("fr")
     assert exc.value.status_code == 400
+
+
+def test_detect_language_handles_bangla_banglish_and_english_accurately():
+    assert detect_language("আমার employer notice ছাড়া চাকরি থেকে বাদ দিয়েছে।") == "bn"
+    assert detect_language("amr sathe protarona hoise.") == "banglish"
+    assert detect_language("cheque bounce korle 138 dharay ki shasti hoy?") == "banglish"
+    assert detect_language("police arrest korle koto ghontar moddhe court e tola badhyotamulok?") == "banglish"
+    assert detect_language("voice mode e to bangla ba banglish tik moto bojte pare na") == "banglish"
+    assert detect_language("she was fired from her job without notice") == "en"
+    assert detect_language("What does Section 27 of Contract Act say?") == "en"
+
+
+def test_query_analyzer_extracts_banglish_sections_and_acts():
+    assert qa_svc._extract_explicit_sections("cheque bounce korle 138 dharay ki shasti hoy?") == ["138"]
+    assert qa_svc._extract_explicit_sections("dhara 27 ar 28 onujayi") == ["27", "28"]
+    fb = qa_svc._fallback("amar protarona o cheque bounce niye case", [])
+    assert "Penal Code" in fb.detected_acts
+    assert "Negotiable Instruments Act" in fb.detected_acts
+    assert "138" in fb.inferred_sections
 
 
 def test_prepare_text_for_tts_strips_markdown_and_keeps_bengali():
@@ -81,6 +107,12 @@ def test_prepare_text_for_tts_strips_markdown_and_keeps_bengali():
     assert "বাংলাদেশ শ্রম আইন, ২০০৬" in cleaned
     assert "ধারা ২৬" in cleaned
     assert "120 days" in cleaned
+
+    sec_cleaned = voice_svc.prepare_text_for_tts("§ 27 অনুযায়ী চুক্তি বাতিল।")
+    assert "ধারা 27" in sec_cleaned
+    long_bn = ("বাংলাদেশ শ্রম আইন অনুযায়ী ধারা। " * 200).strip()
+    truncated_bn = voice_svc.prepare_text_for_tts(long_bn, max_chars=200)
+    assert not truncated_bn.endswith("।.")
 
 
 def test_resolve_tts_voice_and_rate_validation():
@@ -164,6 +196,120 @@ async def test_transcribe_audio_falls_back_to_gemini_when_groq_fails(monkeypatch
     assert res["model"] == "gemini-3.5-flash-lite"
     assert res["language"] == "en"
     assert "Section 27" in res["text"]
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_prefers_gemini_for_auto_and_bangla_mixed_speech(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "STT_PROVIDER", "auto")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
+
+    mock_groq_create = AsyncMock()
+    mock_groq_client = MagicMock()
+    mock_groq_client.__aenter__ = AsyncMock(return_value=mock_groq_client)
+    mock_groq_client.__aexit__ = AsyncMock(return_value=None)
+    mock_groq_client.audio.transcriptions.create = mock_groq_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_groq_client))
+
+    mock_gen = AsyncMock(
+        return_value=SimpleNamespace(
+            text="আমার employer notice ছাড়া চাকরি থেকে বাদ দিয়েছে, Labour Act-এর Section 26-এ কী প্রতিকার?"
+        )
+    )
+    mock_gemini_client = MagicMock()
+    mock_gemini_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_gemini_client)),
+    )
+
+    res = await voice_svc.transcribe_audio(
+        b"OggS" + b"\x00" * 256,
+        filename="query.webm",
+        content_type="audio/webm;codecs=opus",
+        language="auto",
+    )
+    assert res["provider"] == "gemini"
+    assert res["language"] == "bn"
+    assert "Labour Act" in res["text"]
+    mock_groq_create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_falls_back_to_groq_bn_when_gemini_fails(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "STT_PROVIDER", "auto")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_STT_MODEL", "whisper-large-v3-turbo")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    mock_gen = AsyncMock(side_effect=RuntimeError("503 Gemini busy"))
+    mock_gemini_client = MagicMock()
+    mock_gemini_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_gemini_client)),
+    )
+
+    mock_groq_create = AsyncMock(
+        return_value=SimpleNamespace(text="চুক্তি আইন ১৮৭২ অনুযায়ী ধারা ২৭।", language="bn")
+    )
+    mock_groq_client = MagicMock()
+    mock_groq_client.__aenter__ = AsyncMock(return_value=mock_groq_client)
+    mock_groq_client.__aexit__ = AsyncMock(return_value=None)
+    mock_groq_client.audio.transcriptions.create = mock_groq_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_groq_client))
+
+    res = await voice_svc.transcribe_audio(
+        b"OggS" + b"\x00" * 256,
+        filename="query.webm",
+        content_type="audio/webm",
+        language="bn",
+    )
+    assert res["provider"] == "groq"
+    assert res["language"] == "bn"
+    assert mock_groq_create.await_args.kwargs["language"] == "bn"
+    assert mock_groq_create.await_args.kwargs["prompt"] == voice_svc.LEGAL_STT_PROMPT_BN
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_rejects_suspicious_groq_script_and_retries_gemini(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "STT_PROVIDER", "groq")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
+
+    mock_groq_create = AsyncMock(
+        return_value=SimpleNamespace(text="हमारी कंपनी ने बिना नोटिस निकाल दिया", language="hindi")
+    )
+    mock_groq_client = MagicMock()
+    mock_groq_client.__aenter__ = AsyncMock(return_value=mock_groq_client)
+    mock_groq_client.__aexit__ = AsyncMock(return_value=None)
+    mock_groq_client.audio.transcriptions.create = mock_groq_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_groq_client))
+
+    mock_gen = AsyncMock(
+        return_value=SimpleNamespace(text="আমার কোম্পানি নোটিশ ছাড়া চাকরি থেকে বের করে দিয়েছে")
+    )
+    mock_gemini_client = MagicMock()
+    mock_gemini_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_gemini_client)),
+    )
+
+    res = await voice_svc.transcribe_audio(
+        b"OggS" + b"\x00" * 256,
+        filename="query.webm",
+        content_type="audio/webm",
+        language="auto",
+    )
+    assert res["provider"] == "gemini"
+    assert res["language"] == "bn"
+    assert "কোম্পানি" in res["text"]
 
 
 @pytest.mark.asyncio

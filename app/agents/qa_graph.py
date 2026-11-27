@@ -11,6 +11,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from app.config import settings
+from app.core.security import detect_language, should_reply_in_bengali
 from app.agents.prompts import SYSTEM_QA_PROMPT
 from app.agents.state import QAState
 from app.services.llm_provider import get_llm
@@ -140,8 +141,7 @@ def _is_foreign_jurisdiction(query: str) -> bool:
 
 def _foreign_jurisdiction_response(query: str) -> str:
     """Bengali for Bengali/Banglish queries, English for ASCII queries."""
-    has_bengali = any("\u0980" <= ch <= "\u09FF" for ch in (query or ""))
-    return _FOREIGN_RESPONSE_BN if has_bengali else _FOREIGN_RESPONSE_EN
+    return _FOREIGN_RESPONSE_BN if should_reply_in_bengali(detect_language(query)) else _FOREIGN_RESPONSE_EN
 
 
 def _fallback_route(query, contract_context):
@@ -254,7 +254,11 @@ async def classify_query_node(state: QAState) -> dict:
         return {"final_answer": None, "query_type": "ANSWERABLE", "needs_case_law": True, "retrieved_docs": [], "citation_verified": False}
 
     # Fast-path: bypass router if the user explicitly references a specific section or article
-    if re.search(r"(section|article|ধারা|অনুচ্ছেদ)\s*\d+", query, re.IGNORECASE):
+    if re.search(
+        r"(?:(?:section|article|ধারা|অনুচ্ছেদ|dhara[ry]?|onucched)\s*[০-৯0-9]+|[০-৯0-9]+\s*(?:নং\s*|no\.?\s*)?(?:ধারা|অনুচ্ছেদ|dhara[ry]?|onucched))",
+        query,
+        re.IGNORECASE,
+    ):
         logger.info("[classify_query_node] Bypassing LLM router (Explicit Section/Article detected).")
         
         # Check if the query also requests case law precedents
@@ -380,15 +384,18 @@ async def retrieve_node(state: QAState) -> dict:
     # warning so the answer node cannot fabricate the cited section's content from
     # LLM memory (e.g. "NI Act 1881 er section 250" — NI Act has no section 250).
     sec_match = re.search(
-        r"(?:section|ধারা|অনুচ্ছেদ|article)\s*([০-৯0-9]+[A-Za-z]?)", query or "", re.IGNORECASE
+        r"(?:(?:section|ধারা|অনুচ্ছেদ|article|dhara[ry]?|onucched)\s*([০-৯0-9]+[A-Za-z]?)|([০-৯0-9]+[A-Za-z]?)\s*(?:নং\s*|no\.?\s*)?(?:ধারা|অনুচ্ছেদ|dhara[ry]?|onucched))",
+        query or "",
+        re.IGNORECASE,
     )
     if sec_match and any(d["source_type"] == "statute" for d in context_docs):
-        cited_norm = normalize_section(sec_match.group(1))
+        cited_raw = sec_match.group(1) or sec_match.group(2) or ""
+        cited_norm = normalize_section(cited_raw)
         if cited_norm and not any(
             normalize_section(str(d.get("section", ""))) == cited_norm for d in context_docs
         ):
             logger.warning(
-                f"[retrieve_node] Cited section '{sec_match.group(1)}' not found in retrieved "
+                f"[retrieve_node] Cited section '{cited_raw}' not found in retrieved "
                 "statutes — injecting non-existent-provision guard."
             )
             context_docs.append({
@@ -398,7 +405,7 @@ async def retrieve_node(state: QAState) -> dict:
                 "title": "Cited Provision Not Found In Verified Context",
                 "content": (
                     "ABSOLUTE RULE — CITED PROVISION VERIFICATION: The user explicitly cited "
-                    f"section '{sec_match.group(1)}' of an act, but that section does NOT appear "
+                    f"section '{cited_raw}' of an act, but that section does NOT appear "
                     "anywhere in the retrieved verified statutory context below — the cited section "
                     "may not exist in Bangladesh statutes. You MUST NOT invent, summarize, or "
                     "paraphrase any content, punishment, duration, amount, or procedure for the "
@@ -573,11 +580,20 @@ async def generate_answer_node(state: QAState) -> dict:
             "- Provide a clear, authoritative, and helpful orientation."
         )
 
+    detected_lang = (state.get("language") or "").strip().lower()
+    banglish_hint = (
+        "Language Note: The client query uses Banglish / mixed Bangla-English. "
+        "Interpret the Bengali phonetics accurately and respond in polished Bengali script (বাংলা).\n\n"
+        if detected_lang == "banglish"
+        else ""
+    )
+
     user_prompt = (
         f"{context_text}\n\n"
         f"================================\n"
         f"{role_guidance}\n\n"
         f"{conversation_guidance}\n\n"
+        f"{banglish_hint}"
         f"================================\n"
         f"Client Legal Query:\n{query}\n\n"
         f"Instructions: Provide an adaptive, well-structured, dynamic, and accurate response based strictly on the verified context above. Return strictly a JSON object matching the required schema."
