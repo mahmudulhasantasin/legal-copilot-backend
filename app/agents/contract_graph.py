@@ -3,26 +3,31 @@ import logging
 import re
 from typing import TypedDict, List, Dict, Any, Optional
 
-from langgraph.graph import StateGraph, END
 from app.agents.nodes import (
     retrieve_statutes_node,
     analyze_risk_node,
+    analyze_cross_clause_node,
     synthesize_summary_node,
     MAX_CONTRACT_CHARS,
-    CHUNK_SIZE,
-    CHUNK_OVERLAP,
 )
 from app.services.clause_segmenter import (
     extract_clauses_from_text,
     classify_contract_domain,
     detect_missing_mandatory_provisions,
     generate_stamp_duty_advisory,
+    extract_deal_metadata,
+    strip_page_markers,
+)
+from app.services.contract_checks import (
+    resolve_bdlaws_act_url,
+    run_deterministic_bd_checks,
 )
 from app.services.verifier import verifier
 
 logger = logging.getLogger(__name__)
 
 CONTRACT_TEXT_LIMIT = MAX_CONTRACT_CHARS
+ENGINE_VERSION = "3.0.0"
 
 
 # ── LangGraph State Definition ─────────────────────────────
@@ -37,7 +42,7 @@ class ContractState(TypedDict):
     analysis: Dict[str, Any]
 
 
-_RISK_PRIORITY = {"LOW": 1, "MEDIUM": 2, "MODERATE": 2, "HIGH": 3, "CRITICAL": 3}
+_RISK_PRIORITY = {"LOW": 1, "MEDIUM": 2, "MODERATE": 2, "HIGH": 3, "CRITICAL": 4}
 
 # Pure boilerplate headings that never carry audit-relevant obligations
 _BOILERPLATE_TITLES = {"signatures", "signature page", "witness", "witnesses", "execution"}
@@ -54,26 +59,34 @@ def _ground_flagged_quotes(
     full_text: str,
 ) -> List[Dict[str, Any]]:
     """
-    Anti-hallucination grounding: verifies each risk's `flagged_text` quote actually
-    exists (verbatim, whitespace/punctuation-insensitive) in the source contract.
-    Unverifiable quotes are replaced with the real clause text so the report never
-    presents invented contract language.
+    Anti-hallucination grounding: verifies each finding's `flagged_text` quote
+    verbatim (whitespace/punctuation-insensitive) against the source contract.
+    Unverifiable quotes on non-compliant findings suppress fabricated redlines and
+    downgrade confidence to LOW instead of presenting ungrounded amendments.
     """
     clause_map: Dict[str, str] = {}
+    page_map: Dict[str, Optional[int]] = {}
     for c in clauses_ast:
         num = str(c.get("source_clause_number") or "").strip()
-        if num and c.get("clause_text"):
-            clause_map[num] = c["clause_text"]
+        if num:
+            if c.get("clause_text"):
+                clause_map[num] = c["clause_text"]
+            if c.get("page_number") is not None:
+                page_map[num] = c.get("page_number")
 
     full_norm = _normalize_for_match(full_text)
 
     for risk in risks:
         quote = str(risk.get("flagged_text") or "").strip()
         cnum = str(risk.get("source_clause_number") or risk.get("clause_number") or "").strip()
+        if risk.get("page_number") is None and cnum in page_map:
+            risk["page_number"] = page_map[cnum]
+
         quote_norm = _normalize_for_match(quote)
+        is_compliant = bool(risk.get("is_compliant")) or str(risk.get("severity", "")).upper() == "COMPLIANT"
 
         grounded = False
-        if len(quote_norm) >= 20:
+        if len(quote_norm) >= 16:
             candidates = [full_norm]
             target_norm = _normalize_for_match(clause_map.get(cnum) or "")
             if target_norm:
@@ -82,9 +95,8 @@ def _ground_flagged_quotes(
                 if quote_norm in cand:
                     grounded = True
                     break
-                # Tolerate minor LLM edits at the tail: verify the informative prefix
                 q_tokens = quote_norm.split()
-                if len(q_tokens) > 12 and " ".join(q_tokens[:12]) in cand:
+                if len(q_tokens) > 10 and " ".join(q_tokens[:10]) in cand:
                     grounded = True
                     break
 
@@ -94,14 +106,28 @@ def _ground_flagged_quotes(
             risk["is_quote_grounded"] = False
             real_text = (clause_map.get(cnum) or "").strip()
             if real_text:
-                risk["flagged_text"] = real_text[:400]
-                note = (
-                    "[Note: the originally flagged quote could not be verified verbatim in the "
-                    "contract text; the actual clause text is shown instead.]"
+                risk["flagged_text"] = real_text[:500]
+            if not is_compliant and str(risk.get("severity", "")).upper() != "NOT_ANALYZED":
+                # Do not expose an AI redline based on an ungrounded quote
+                risk["confidence"] = "LOW"
+                if risk.get("recommendation"):
+                    risk["recommendation"] = ""
+                if risk.get("fallback_position"):
+                    risk["fallback_position"] = ""
+                missing_note = (
+                    "Exact clause wording could not be verified verbatim against extracted text; "
+                    "automated redline withheld pending manual clause verification."
                 )
-                explanation = str(risk.get("explanation") or "").rstrip()
-                if note not in explanation:
-                    risk["explanation"] = f"{explanation} {note}".strip()
+                prev_missing = str(risk.get("missing_information") or "").strip()
+                if missing_note not in prev_missing:
+                    risk["missing_information"] = f"{prev_missing} {missing_note}".strip()
+
+        # Never leave redlines on compliant clauses
+        if is_compliant:
+            risk["recommendation"] = ""
+            risk["fallback_position"] = ""
+            risk["negotiation_guidance"] = ""
+            risk["redline_mode"] = "NONE"
 
     return risks
 
@@ -112,13 +138,9 @@ def _fill_clause_coverage(
     degraded: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Coverage fill: guarantees every parsed clause appears in the audit matrix.
-    Parsed clauses with no LLM-detected risk are appended as COMPLIANT rows
-    (pure signature/witness boilerplate is skipped).
-
-    When `degraded` is set (LLM analysis failed entirely), unanalyzed clauses are
-    marked NOT_ANALYZED / REVIEW_REQUIRED instead of COMPLIANT so a provider
-    outage can never masquerade as a clean audit.
+    Guarantees every parsed clause appears in the audit matrix.
+    Parsed clauses with no detected finding are appended as COMPLIANT rows (with no fake redlines).
+    When `degraded` is set (LLM failure), unanalyzed clauses are marked NOT_ANALYZED.
     """
     def _first_int(num_str: str) -> Optional[int]:
         m = re.search(r"\d+", num_str)
@@ -140,35 +162,60 @@ def _fill_clause_coverage(
         if title.lower().rstrip(":.- ") in _BOILERPLATE_TITLES:
             continue
         body = (c.get("clause_text") or "").strip()
+        page_num = c.get("page_number")
         if degraded:
             risks.append({
                 "source_clause_number": cnum_raw or (str(n) if n is not None else ""),
                 "clause_title": title or f"Clause {n}",
+                "page_number": page_num,
+                "clause_type": "OTHER",
+                "finding_category": "MISSING_INFO",
                 "severity": "NOT_ANALYZED",
+                "priority": "MUST_FIX",
+                "confidence": "LOW",
                 "statutory_status": "REVIEW_REQUIRED",
-                "flagged_text": body[:300],
+                "flagged_text": body[:400],
                 "violated_law": "",
+                "issue_headline": "Automated analysis unavailable — manual legal review required",
                 "explanation": "The automated AI analysis engine was temporarily unavailable, so this provision could not be audited. Manual legal review is required before relying on this report.",
+                "commercial_impact": "",
+                "missing_information": "Full automated analysis pending retry.",
+                "negotiation_guidance": "",
+                "redline_mode": "NONE",
                 "recommendation": "",
+                "fallback_position": "",
                 "is_compliant": False,
                 "is_statute_verified": False,
                 "statute_verified_label": "Not Verified",
-                "is_quote_grounded": False,
+                "verification_status": "UNVERIFIED",
+                "is_quote_grounded": True,
             })
         else:
             risks.append({
                 "source_clause_number": cnum_raw or (str(n) if n is not None else ""),
                 "clause_title": title or f"Clause {n}",
+                "page_number": page_num,
+                "clause_type": "BOILERPLATE",
+                "finding_category": "COMPLIANT",
                 "severity": "COMPLIANT",
+                "priority": "NONE",
+                "confidence": "HIGH",
                 "statutory_status": "FULLY_COMPLIANT",
-                "flagged_text": body[:300],
-                "violated_law": "Commercial Standard / General Contract Principle",
-                "explanation": "No statutory violation or significant commercial risk was detected in this provision during the automated audit.",
+                "flagged_text": body[:400],
+                "violated_law": "Commercial Standard",
+                "issue_headline": "No material legal or commercial issue identified",
+                "explanation": "Reviewed against applicable Bangladesh statutory baselines and commercial standards; no material issue identified.",
+                "commercial_impact": "",
+                "missing_information": "",
+                "negotiation_guidance": "",
+                "redline_mode": "NONE",
                 "recommendation": "",
+                "fallback_position": "",
                 "is_compliant": True,
                 "is_statute_verified": False,
                 "statute_verified_label": "Commercial Standard",
-                "is_quote_grounded": False,
+                "verification_status": "COMMERCIAL_STANDARD",
+                "is_quote_grounded": True,
             })
 
     return risks
@@ -179,10 +226,8 @@ def _ensure_playbook_coverage(
     playbook_rules: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """
-    Deterministic playbook coverage check: the LLM is instructed to cite rule IDs,
-    but it can silently skip rules. Any active rule whose ID (or description prefix)
-    never appears anywhere in the audit output gets an explicit REVIEW_REQUIRED row,
-    so a skipped rule can never masquerade as "evaluated and compliant".
+    Deterministic playbook coverage check: any active rule whose ID or description
+    never appears in audit output surfaces as an explicit REVIEW_REQUIRED finding.
     """
     if not playbook_rules:
         return risks
@@ -211,28 +256,90 @@ def _ensure_playbook_coverage(
         risks.append({
             "source_clause_number": "",
             "clause_title": f"Playbook Rule {rule_id or 'N/A'}" + (f" ({category})" if category else ""),
+            "clause_type": "OTHER",
+            "finding_category": "MISSING_INFO",
             "severity": "MODERATE",
+            "priority": "SHOULD_FIX",
+            "confidence": "MEDIUM",
             "statutory_status": "REVIEW_REQUIRED",
             "flagged_text": desc[:300],
             "violated_law": f"Internal Playbook {rule_id}" if rule_id else "Internal Playbook Rule",
+            "issue_headline": f"Verify compliance with company playbook rule {rule_id or 'N/A'}",
             "explanation": (
-                "This company playbook rule was not explicitly addressed anywhere in the automated audit "
-                "findings. It may in fact be satisfied, but the engine could not confirm the evaluation, "
-                "so manual verification of this requirement against the contract is required."
+                "This company playbook rule was not explicitly confirmed in the automated findings. "
+                "Verify manually against the contract before execution."
             ),
-            "recommendation": str(rule.get("suggested_redline", "") or "")[:300],
+            "commercial_impact": "Potential deviation from internal corporate compliance standards.",
+            "missing_information": "Confirm whether an existing clause satisfies this internal policy requirement.",
+            "negotiation_guidance": "",
+            "redline_mode": "PROTECTIVE_AMENDMENT" if rule.get("suggested_redline") else "NONE",
+            "recommendation": str(rule.get("suggested_redline", "") or "")[:400],
+            "fallback_position": "",
             "is_compliant": False,
             "is_statute_verified": True,
             "statute_verified_label": "Company Playbook Rule",
+            "verification_status": "PLAYBOOK_RULE",
             "is_quote_grounded": False,
         })
 
     return risks
 
 
-_BN_TO_EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+def _deduplicate_findings(
+    llm_risks: List[Dict[str, Any]],
+    det_risks: List[Dict[str, Any]],
+    cross_risks: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Combines LLM, cross-clause, and deterministic findings WITHOUT collapsing multiple
+    distinct risks inside the same clause. Deduplicates only when two items point to
+    the same clause AND share the same rule/statute/topic or overlapping quote.
+    """
+    merged: List[Dict[str, Any]] = []
+    seen_sigs: set[str] = set()
 
-# 4-digit years (act enactment years) must never be treated as section numbers
+    def _sig_for(item: Dict[str, Any]) -> str:
+        cnum = str(item.get("source_clause_number") or item.get("clause_number") or "").strip()
+        law = _normalize_for_match(str(item.get("violated_law") or ""))
+        q_prefix = _normalize_for_match(str(item.get("flagged_text") or ""))[:60]
+        ctype = str(item.get("clause_type") or "").upper()
+        headline = _normalize_for_match(str(item.get("issue_headline") or ""))[:45]
+        # Deterministic rule tags match on clause + law/type so they cleanly supplement LLM
+        if item.get("rule_tag") == "DET_SEC_27_NON_COMPETE" and "27" in law:
+            return f"{cnum}::sec27"
+        if item.get("rule_tag") == "DET_SEC_74_PENALTY" and "74" in law:
+            return f"{cnum}::sec74"
+        return f"{cnum}::{ctype}::{law[:35]}::{q_prefix[:40] or headline}"
+
+    # Deterministic and cross-clause findings first so grounded statutory rules take precedence
+    for source_list in (det_risks, cross_risks, llm_risks):
+        for r in source_list:
+            if not isinstance(r, dict):
+                continue
+            cnum = str(r.get("source_clause_number") or r.get("clause_number") or "").strip()
+            r["source_clause_number"] = cnum
+            law = _normalize_for_match(str(r.get("violated_law") or ""))
+
+            # Avoid duplicating Sec 74 / Sec 27 if already captured on same clause
+            if cnum and "74" in law and f"{cnum}::sec74" in seen_sigs:
+                continue
+            if cnum and "27" in law and f"{cnum}::sec27" in seen_sigs:
+                continue
+
+            sig = _sig_for(r)
+            if sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+            if cnum and "74" in law:
+                seen_sigs.add(f"{cnum}::sec74")
+            if cnum and "27" in law:
+                seen_sigs.add(f"{cnum}::sec27")
+            merged.append(r)
+
+    return merged
+
+
+_BN_TO_EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _YEAR_TOKEN_RE = re.compile(r"\b(?:1[7-9]\d{2}|20[0-4]\d)\b")
 _SECTION_TOKEN_RE = re.compile(r"\b(\d{1,3}[A-Za-z]?)\b")
 
@@ -251,15 +358,14 @@ _ACT_HINTS = [
     ("specific relief", "The Specific Relief Act, 1877"),
     ("stamp", "The Stamp Act, 1899"),
     ("negotiable instruments", "The Negotiable Instruments Act, 1881"),
+    ("premises rent", "Premises Rent Control Act, 1991"),
+    ("income tax", "Income Tax Act, 2023"),
+    ("vat", "VAT and Supplementary Duty Act, 2012"),
 ]
 
 
 def _extract_cited_sections(law_str: str) -> List[str]:
-    """
-    Extracts genuine section numbers from a `violated_law` string.
-    Act years (1872, 2006, ...) are stripped first so they are never
-    mistaken for sections; Bengali digits are normalized.
-    """
+    """Extracts genuine section numbers from a `violated_law` string (stripping enactment years)."""
     normalized = _YEAR_TOKEN_RE.sub(" ", law_str.translate(_BN_TO_EN_DIGITS))
     sections: List[str] = []
     for token in _SECTION_TOKEN_RE.findall(normalized):
@@ -278,20 +384,36 @@ def _resolve_act_hint(law_str: str) -> str:
     return law_str.strip() or "Bangladesh Statute"
 
 
+def _find_retrieved_statute_text(
+    act_hint: str,
+    sections: List[str],
+    retrieved_docs: List[Dict[str, Any]],
+) -> str:
+    """Matches retrieved Qdrant statute docs to return verbatim statutory text."""
+    act_kw = act_hint.lower().replace("the ", "").split(",")[0].strip()
+    sec_set = {s.lower() for s in sections}
+    for doc in retrieved_docs or []:
+        doc_act = str(doc.get("act") or "").lower()
+        doc_sec = str(doc.get("section") or "").translate(_BN_TO_EN_DIGITS).lower()
+        doc_text = str(doc.get("text") or doc.get("content") or "").strip()
+        if not doc_text:
+            continue
+        act_matches = act_kw and act_kw in doc_act
+        sec_matches = not sec_set or any(re.search(rf"\b{re.escape(s)}\b", doc_sec) for s in sec_set)
+        if act_matches and sec_matches:
+            return doc_text[:650]
+    return ""
+
+
 async def _verify_detected_statutes(
     detected_risks: List[Dict[str, Any]],
     retrieved_docs: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """
     Verifies cited statutes against retrieved bdlaws documents and the MCP server.
-    Attaches `is_statute_verified` and canonical formatting to each risk item.
-
-    Sections are extracted with year-stripping (the old logic sent the act year
-    e.g. "1872" as the section number, invalidating every real citation), and
-    (act, section) pairs are deduplicated so a 17-risk audit makes only a handful
-    of MCP round trips instead of one per risk.
+    Attaches `is_statute_verified`, `verification_status`, `statute_text` (verbatim),
+    and `statute_url` (valid bdlaws Act page) deterministically in Python.
     """
-    # Collect unique (act, section) verification tasks first
     unique_pairs: List[tuple] = []
     risk_pairs: List[List[tuple]] = []
 
@@ -302,12 +424,18 @@ async def _verify_detected_statutes(
         if "playbook" in law_lower or re.search(r"\brule-[a-z0-9\-]+\b", law_lower):
             risk["is_statute_verified"] = True
             risk["statute_verified_label"] = "Company Playbook Rule"
+            risk["verification_status"] = "PLAYBOOK_RULE"
+            risk["statute_text"] = ""
+            risk["statute_url"] = None
             risk_pairs.append([])
             continue
 
         if not law_str.strip() or "commercial standard" in law_lower or "general contract" in law_lower:
             risk["is_statute_verified"] = False
             risk["statute_verified_label"] = "Commercial Standard"
+            risk["verification_status"] = "COMMERCIAL_STANDARD"
+            risk["statute_text"] = ""
+            risk["statute_url"] = None
             risk_pairs.append([])
             continue
 
@@ -319,8 +447,6 @@ async def _verify_detected_statutes(
                 unique_pairs.append(p)
         risk_pairs.append(pairs)
 
-    # Verify each unique pair once, concurrently (bounded), with a timeout so a
-    # cold Render instance cannot stall the whole audit.
     verification_results: Dict[tuple, bool] = {}
     sem = asyncio.Semaphore(4)
 
@@ -338,7 +464,7 @@ async def _verify_detected_statutes(
                         },
                         retrieved_docs,
                     ),
-                    timeout=25.0,
+                    timeout=20.0,
                 )
                 is_valid = verif_res.get("all_valid", False) or any(
                     s.get("valid") for s in verif_res.get("verified_sections", [])
@@ -351,13 +477,37 @@ async def _verify_detected_statutes(
     if unique_pairs:
         await asyncio.gather(*[_verify_pair(act, sec) for act, sec in unique_pairs])
 
-    # Apply results: a risk counts as verified when ANY of its cited sections is real
     for risk, pairs in zip(detected_risks, risk_pairs):
         if not pairs:
-            continue  # label already set above
+            # Handle statute name without section number (e.g., "Arbitration Act, 2001")
+            law_str = str(risk.get("violated_law", ""))
+            act_hint = _resolve_act_hint(law_str)
+            act_url = resolve_bdlaws_act_url(act_hint)
+            if act_url and risk.get("verification_status") not in ("PLAYBOOK_RULE", "COMMERCIAL_STANDARD"):
+                risk["statute_url"] = act_url
+                risk["is_statute_verified"] = False
+                risk["statute_verified_label"] = "Act Referenced (Section Unspecified)"
+                risk["verification_status"] = "UNVERIFIED"
+            continue
+
+        act_hint = pairs[0][0]
+        sections = [p[1] for p in pairs]
         is_valid = any(verification_results.get(p, False) for p in pairs)
+        statute_text = _find_retrieved_statute_text(act_hint, sections, retrieved_docs)
+        act_url = resolve_bdlaws_act_url(act_hint)
+
         risk["is_statute_verified"] = is_valid
-        risk["statute_verified_label"] = "Verified against bdlaws" if is_valid else "Statutory Reference"
+        risk["statute_text"] = statute_text
+        risk["statute_url"] = act_url
+        if is_valid:
+            risk["statute_verified_label"] = "Verified against bdlaws"
+            risk["verification_status"] = "VERIFIED"
+        else:
+            risk["statute_verified_label"] = "Unverified Statutory Reference"
+            risk["verification_status"] = "UNVERIFIED"
+            # Downgrade unverified LLM statutory assertions to COMMERCIAL_EXPOSURE unless deterministic
+            if not risk.get("rule_tag") and risk.get("finding_category") == "STATUTORY_VIOLATION":
+                risk["finding_category"] = "COMMERCIAL_EXPOSURE"
 
     return detected_risks
 
@@ -367,64 +517,82 @@ async def _verify_detected_statutes(
 async def analyze_contract_risk_async(
     contract_text: str,
     playbook_rules: Optional[List[Dict[str, Any]]] = None,
-    audited_for: str = "CLIENT"
+    audited_for: str = "CLIENT",
+    language: str = "en",
 ) -> Dict[str, Any]:
     """
-    Production-grade contract audit pipeline:
-      1. Structural AST clause extraction (retains source clause # and title)
-      2. Contract domain classification & missing mandatory clause detection
-      3. Multi-domain targeted statutory RAG retrieval from Qdrant
-      4. Perspective-aware LLM risk reasoning (CLIENT vs VENDOR vs NEUTRAL)
-      5. Real-time statutory citation verification (bdlaws / MCP)
-      6. Map-reduce executive summary synthesis
-      7. Bangladesh Stamp Duty advisory generation
+    Evidence-first contract audit pipeline:
+      1. Structural AST clause extraction (retaining clause #, title, and PDF page #)
+      2. Domain classification, Deal Metadata extraction, & Mandatory Gap analysis
+      3. Multi-domain + dynamic statutory RAG retrieval from Qdrant
+      4. Deterministic Bangladesh statutory & tax rule checks
+      5. Perspective-aware multi-finding LLM audit + whole-contract cross-clause pass
+      6. Real-time citation verification + verbatim statute_text & bdlaws Act link attachment
+      7. Quote grounding (withholding redlines on unverified quotes) & clause coverage
+      8. Structured Executive Decision synthesis + Stamp Duty advisory
     """
     rules = playbook_rules or []
-    text = contract_text[:MAX_CONTRACT_CHARS]
+    raw_limited = contract_text[:MAX_CONTRACT_CHARS]
+    clean_text = strip_page_markers(raw_limited)
     audited_for_clean = audited_for.upper() if audited_for else "CLIENT"
+    lang_clean = "bn" if str(language or "").lower().startswith("bn") else "en"
 
-    # Step 1: Structural AST & Domain Classification
-    classification = classify_contract_domain(text)
+    # Step 1: Structural AST, Domain Classification & Deal Context
+    classification = classify_contract_domain(clean_text)
     domain = classification["domain"]
     domain_name = classification["domain_name"]
+    deal_metadata = extract_deal_metadata(
+        domain=domain,
+        domain_name=domain_name,
+        text=raw_limited,
+        party_a=classification["party_a"],
+        party_b=classification["party_b"],
+    )
 
-    clauses_ast = extract_clauses_from_text(text)
-    logger.info(f"[contract_graph] Parsed {len(clauses_ast)} structured clause(s). Domain: {domain_name}")
+    clauses_ast = extract_clauses_from_text(raw_limited)
+    logger.info(f"[contract_graph] Parsed {len(clauses_ast)} clause(s). Domain: {domain_name}")
 
-    # Step 2: Missing Mandatory Clause Gap Analysis (statutory + playbook-required)
-    missing_provisions = detect_missing_mandatory_provisions(clauses_ast, domain, text, playbook_rules=rules)
-    stamp_duty_advisory = generate_stamp_duty_advisory(domain, text)
+    # Step 2: Missing Mandatory Clause Gap Analysis & Stamp Duty Advisory
+    missing_provisions = detect_missing_mandatory_provisions(clauses_ast, domain, clean_text, playbook_rules=rules)
+    stamp_duty_advisory = generate_stamp_duty_advisory(domain, clean_text)
 
-    # Step 3: Targeted Multi-Domain Statutory Retrieval
+    # Step 3: Targeted Multi-Domain + Dynamic Statutory Retrieval
     try:
         statute_state = await retrieve_statutes_node({
-            "contract_text": text,
+            "contract_text": clean_text,
             "domain": domain,
-            "playbook_rules": rules
+            "playbook_rules": rules,
         })
         retrieved_statutes = statute_state.get("retrieved_statutes", [])
     except Exception as exc:
         logger.error(f"[contract_graph] Statute retrieval failed: {exc}")
         retrieved_statutes = []
 
-    # Step 4: Perspective-Aware LLM Audit
-    # Batch clauses into small chunks (max 3 clauses per batch) so free-tier fallback
-    # models with strict output caps (e.g. Groq 950 OTPM cap) never hit finish_reason=LENGTH.
+    # Step 4a: Deterministic Bangladesh Statutory & Tax Rule Checks
+    det_findings = run_deterministic_bd_checks(
+        clauses_ast=clauses_ast,
+        domain=domain,
+        full_text=clean_text,
+        audited_for=audited_for_clean,
+    )
+
+    # Step 4b: Perspective-Aware Multi-Finding LLM Audit
     all_detected_risks: List[Dict[str, Any]] = []
     overall_best_score = "LOW"
     llm_degraded = False
 
-    AUDIT_BATCH_SIZE = 3
+    AUDIT_BATCH_SIZE = 4
 
     if len(clauses_ast) <= AUDIT_BATCH_SIZE:
-        # Single small cohesive audit (<= 3 clauses or unparsed contract text)
         node_res = await analyze_risk_node({
-            "contract_text": text,
+            "contract_text": clean_text,
             "structured_clauses": clauses_ast,
             "retrieved_statutes": retrieved_statutes,
             "playbook_rules": rules,
             "audited_for": audited_for_clean,
             "domain_name": domain_name,
+            "deal_metadata": deal_metadata,
+            "language": lang_clean,
         })
         analysis = node_res.get("analysis", {})
         all_detected_risks = analysis.get("detected_risks", [])
@@ -432,15 +600,13 @@ async def analyze_contract_risk_async(
         if analysis.get("llm_failed"):
             llm_degraded = True
     else:
-        # Clause-batched audit: at most 3 clauses per LLM call to guarantee
-        # that free-tier models (Groq 950 tokens) stay well below their output limit (~300 tokens).
         clause_batches = [
             clauses_ast[i:i + AUDIT_BATCH_SIZE]
             for i in range(0, len(clauses_ast), AUDIT_BATCH_SIZE)
         ]
         logger.info(
             f"[contract_graph] Auditing {len(clauses_ast)} clauses across "
-            f"{len(clause_batches)} batches (max {AUDIT_BATCH_SIZE} clauses/batch for Groq OTPM safety)."
+            f"{len(clause_batches)} batches (max {AUDIT_BATCH_SIZE} clauses/batch)."
         )
 
         audit_sem = asyncio.Semaphore(2)
@@ -458,6 +624,8 @@ async def analyze_contract_risk_async(
                     "playbook_rules": rules,
                     "audited_for": audited_for_clean,
                     "domain_name": domain_name,
+                    "deal_metadata": deal_metadata,
+                    "language": lang_clean,
                 })
                 return res.get("analysis", {})
 
@@ -470,74 +638,103 @@ async def analyze_contract_risk_async(
             if _RISK_PRIORITY.get(b_score, 0) > _RISK_PRIORITY.get(overall_best_score, 0):
                 overall_best_score = b_score
 
-    # Dedup detected risks by source clause number and title
-    seen_clauses = set()
-    unique_risks: List[Dict[str, Any]] = []
-    for r in all_detected_risks:
-        c_num = str(r.get("source_clause_number") or r.get("clause_number") or "").strip()
-        c_title = str(r.get("clause_title") or "").strip().lower()
-        dedup_key = f"{c_num}_{c_title}"
-        if dedup_key and dedup_key not in seen_clauses:
-            seen_clauses.add(dedup_key)
-            unique_risks.append(r)
-        elif not dedup_key:
-            unique_risks.append(r)
+    # Step 4c: Whole-Contract Cross-Clause Conflict Pass
+    cross_findings: List[Dict[str, Any]] = []
+    if not llm_degraded and len(clauses_ast) >= 2:
+        cross_findings = await analyze_cross_clause_node(
+            clauses_ast=clauses_ast,
+            deal_metadata=deal_metadata,
+            audited_for=audited_for_clean,
+            language=lang_clean,
+        )
 
-    # Step 5: Real-time Statutory Citation Verification
+    # Step 5: Merge Multi-Findings Without Dropping Distinct Risks Inside Same Clause
+    unique_risks = _deduplicate_findings(
+        llm_risks=all_detected_risks,
+        det_risks=det_findings,
+        cross_risks=cross_findings,
+    )
+
+    # Step 6: Real-time Statutory Citation Verification + Statute Text & URL Attachment
     verified_risks = await _verify_detected_statutes(unique_risks, retrieved_statutes)
 
-    # Step 5b: Anti-hallucination grounding of flagged quotes
-    verified_risks = _ground_flagged_quotes(verified_risks, clauses_ast, text)
+    # Step 6b: Anti-hallucination quote grounding (withholds redline if quote unverified)
+    verified_risks = _ground_flagged_quotes(verified_risks, clauses_ast, clean_text)
 
-    # Step 5c: Deterministic playbook coverage — a silently skipped rule
-    # surfaces as an explicit REVIEW_REQUIRED row instead of vanishing
+    # Step 6c: Deterministic playbook coverage
     verified_risks = _ensure_playbook_coverage(verified_risks, rules)
 
-    # Step 5d: Coverage fill — one audit row per parsed clause
-    # In degraded mode (LLM outage) unanalyzed clauses are marked NOT_ANALYZED, never COMPLIANT
+    # Step 6d: Coverage fill — ensure every parsed clause is represented
     verified_risks = _fill_clause_coverage(verified_risks, clauses_ast, degraded=llm_degraded)
 
     if llm_degraded:
         logger.error("[contract_graph] LLM audit degraded — unanalyzed clauses marked NOT_ANALYZED.")
         overall_best_score = "MODERATE" if overall_best_score == "LOW" else overall_best_score
 
-    # Sort verified risks by natural clause number so the report follows contract sequence
-    def _clause_sort_key(r: Dict[str, Any]) -> int:
+    # Sort verified risks by natural clause number, then non-compliant severity first
+    def _clause_sort_key(r: Dict[str, Any]) -> tuple:
         raw = str(r.get("source_clause_number") or r.get("clause_number") or "").strip()
-        m = re.search(r'\d+', raw)
-        return int(m.group()) if m else 999
+        m = re.search(r"\d+", raw)
+        num = int(m.group()) if m else 999
+        sev = str(r.get("severity", "")).upper()
+        sev_rank = 0 if sev == "CRITICAL" else (1 if sev == "HIGH" else (2 if sev in ("MODERATE", "MEDIUM") else 3))
+        return (num, sev_rank)
 
     verified_risks.sort(key=_clause_sort_key)
 
-    # Step 6: Map-Reduce Executive Summary Synthesis
-    memo_summary = await synthesize_summary_node(
+    # Assign stable sequential finding IDs (F-01, F-02, ...) to non-compliant findings
+    f_counter = 1
+    for r in verified_risks:
+        if not r.get("is_compliant") and str(r.get("severity", "")).upper() != "COMPLIANT":
+            r["finding_id"] = f"F-{f_counter:02d}"
+            f_counter += 1
+        else:
+            r["finding_id"] = ""
+
+    # Step 7: Structured Executive Decision Synthesis
+    synth_res = await synthesize_summary_node(
         detected_risks=verified_risks,
         missing_provisions=missing_provisions,
         audited_for=audited_for_clean,
         domain_name=domain_name,
-        contract_title=classification.get("party_a", "Contract")
+        contract_title=classification.get("party_a", "Contract"),
+        deal_metadata=deal_metadata,
+        language=lang_clean,
     )
+    if isinstance(synth_res, dict):
+        memo_summary = synth_res.get("memo_summary", "")
+        executive_decision = synth_res.get("executive_decision", {})
+    else:
+        # Backward compatibility for tests monkeypatching synthesize_summary_node -> str
+        memo_summary = str(synth_res)
+        executive_decision = {}
 
     if llm_degraded:
         memo_summary = (
-            "⚠️ INCOMPLETE AUDIT: The AI analysis engine was temporarily unavailable while auditing this "
-            "contract, so the provisions marked \"NOT_ANALYZED\" below were not reviewed and no risk "
-            "conclusions can be drawn for them. Please re-run the audit or seek manual legal review "
-            "before relying on this memo.\n\n" + str(memo_summary)
+            "INCOMPLETE AUDIT: The automated analysis engine was unavailable for part of this review; "
+            "provisions marked NOT_ANALYZED require manual legal review before relying on this memorandum.\n\n"
+            + str(memo_summary)
         )
+
+    verified_citations_count = sum(1 for r in verified_risks if r.get("is_statute_verified"))
 
     return {
         "overall_risk_score": overall_best_score,
         "memo_summary": memo_summary,
+        "executive_decision": executive_decision,
         "detected_risks": verified_risks,
         "missing_provisions": missing_provisions,
         "domain": domain,
         "domain_name": domain_name,
         "party_a": classification["party_a"],
         "party_b": classification["party_b"],
+        "deal_metadata": deal_metadata,
         "stamp_duty_advisory": stamp_duty_advisory,
         "audited_for": audited_for_clean,
         "total_parsed_clauses": len(clauses_ast),
+        "verified_citations_count": verified_citations_count,
+        "engine_version": ENGINE_VERSION,
+        "language": lang_clean,
         "llm_degraded": llm_degraded,
     }
 
@@ -545,9 +742,10 @@ async def analyze_contract_risk_async(
 def analyze_contract_risk(
     contract_text: str,
     playbook_rules: Optional[List[Dict[str, Any]]] = None,
-    audited_for: str = "CLIENT"
+    audited_for: str = "CLIENT",
+    language: str = "en",
 ) -> Dict[str, Any]:
     """Synchronous fallback (scripts / testing use only)."""
     return asyncio.run(
-        analyze_contract_risk_async(contract_text, playbook_rules, audited_for)
+        analyze_contract_risk_async(contract_text, playbook_rules, audited_for, language)
     )

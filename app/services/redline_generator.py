@@ -1,19 +1,22 @@
 """
-Redlined DOCX Generation Service for Advotech / ContractMind.
-Converts AI Contract Audit findings into a professional, enterprise-grade,
-downloadable Word document (.docx) with redline markup (strikethroughs, insertions,
-and legal commentary citing Bangladesh statutes).
+Redlined DOCX Generation Service for Advotech Copilot.
+Converts Contract Audit findings into a law-firm-grade Word memorandum (.docx)
+with word-level inline Track-Changes markup (red strikethrough + green underline),
+deal-sheet metadata, executive decision, missing-clause drafts, and advocate seal.
 """
 
+import difflib
 import io
 import logging
-from typing import List, Dict, Any, Optional
+import re
+from typing import Any, Dict, List, Optional
+
 import docx
-from docx.shared import Inches, Pt, RGBColor
-from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
 
 logger = logging.getLogger(__name__)
 
@@ -21,11 +24,52 @@ logger = logging.getLogger(__name__)
 def set_cell_background(cell, hex_color: str):
     """Sets background shading color for a docx table cell."""
     tcPr = cell._element.get_or_add_tcPr()
-    shd = OxmlElement('w:shd')
-    shd.set(qn('w:val'), 'clear')
-    shd.set(qn('w:color'), 'auto')
-    shd.set(qn('w:fill'), hex_color)
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), hex_color)
     tcPr.append(shd)
+
+
+def _add_word_level_diff_runs(para, original_text: str, proposed_text: str) -> None:
+    """
+    Renders true word-level inline redlines using difflib.SequenceMatcher:
+      - Unchanged tokens: dark slate normal text
+      - Deleted tokens: red strikethrough
+      - Inserted tokens: emerald bold underline
+    """
+    orig_tokens = re.findall(r"\S+\s*", original_text)
+    prop_tokens = re.findall(r"\S+\s*", proposed_text)
+    sm = difflib.SequenceMatcher(None, orig_tokens, prop_tokens)
+
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            r = para.add_run("".join(orig_tokens[i1:i2]))
+            r.font.size = Pt(9.5)
+            r.font.color.rgb = RGBColor(30, 41, 59)
+        elif tag in ("delete", "replace"):
+            del_str = "".join(orig_tokens[i1:i2])
+            if del_str:
+                r_del = para.add_run(del_str)
+                r_del.font.strike = True
+                r_del.font.size = Pt(9.5)
+                r_del.font.color.rgb = RGBColor(185, 28, 28)
+            if tag == "replace":
+                ins_str = "".join(prop_tokens[j1:j2])
+                if ins_str:
+                    r_ins = para.add_run(ins_str)
+                    r_ins.font.underline = True
+                    r_ins.font.bold = True
+                    r_ins.font.size = Pt(9.5)
+                    r_ins.font.color.rgb = RGBColor(4, 120, 87)
+        elif tag == "insert":
+            ins_str = "".join(prop_tokens[j1:j2])
+            if ins_str:
+                r_ins = para.add_run(ins_str)
+                r_ins.font.underline = True
+                r_ins.font.bold = True
+                r_ins.font.size = Pt(9.5)
+                r_ins.font.color.rgb = RGBColor(4, 120, 87)
 
 
 def build_redlined_docx(
@@ -36,48 +80,87 @@ def build_redlined_docx(
     clauses: List[Dict[str, Any]],
     missing_provisions: Optional[List[Dict[str, Any]]] = None,
     stamp_duty_advisory: Optional[str] = None,
+    deal_metadata: Optional[Dict[str, Any]] = None,
+    executive_decision: Optional[Dict[str, Any]] = None,
+    audited_for: str = "CLIENT",
     lawyer_name: Optional[str] = None,
     lawyer_notes: Optional[str] = None,
     is_lawyer_verified: bool = False,
 ) -> io.BytesIO:
     """
-    Builds a professional, redlined Word document in memory and returns it as BytesIO.
+    Builds a chambers-grade Legal Audit & Redline Memorandum (.docx) in memory.
     """
     doc = docx.Document()
 
-    # 1. Page Setup / Margins (1 inch everywhere)
     for section in doc.sections:
-        section.top_margin = Inches(1.0)
-        section.bottom_margin = Inches(1.0)
-        section.left_margin = Inches(1.0)
-        section.right_margin = Inches(1.0)
+        section.top_margin = Inches(0.9)
+        section.bottom_margin = Inches(0.9)
+        section.left_margin = Inches(0.9)
+        section.right_margin = Inches(0.9)
 
-    # 2. Document Header Banner
+    # 1. Confidential Header Banner
     header_para = doc.add_paragraph()
-    header_run = header_para.add_run("CONFIDENTIAL ATTORNEY-CLIENT PRIVILEGED WORK PRODUCT\nSOVEREIGN BANGLADESH STATUTORY REDLINE DRAFT")
+    header_run = header_para.add_run(
+        "CONFIDENTIAL LEGAL RISK & REDLINE MEMORANDUM\n"
+        "BANGLADESH LAW JURISDICTION"
+    )
     header_run.font.size = Pt(8.5)
     header_run.font.bold = True
-    header_run.font.color.rgb = RGBColor(120, 120, 120)
+    header_run.font.color.rgb = RGBColor(100, 116, 139)
     header_para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
 
-    # 3. Document Title
+    # 2. Title
     doc_title_para = doc.add_paragraph()
-    title_run = doc_title_para.add_run(f"REDLINED: {title.upper()}")
-    title_run.font.size = Pt(18)
+    title_run = doc_title_para.add_run(title)
+    title_run.font.size = Pt(17)
     title_run.font.bold = True
-    title_run.font.color.rgb = RGBColor(24, 43, 73)  # Navy Blue
+    title_run.font.color.rgb = RGBColor(24, 34, 53)
     doc_title_para.alignment = WD_ALIGN_PARAGRAPH.LEFT
 
-    # 4. Status & Audit Metadata Summary Box
+    # 3. Deal Sheet Metadata Table
+    deal = deal_metadata or {}
+    meta_rows = [
+        ("Contract Type", deal.get("domain_name") or "Commercial Agreement"),
+        ("Prepared For (Perspective)", audited_for.upper()),
+        ("Party A", deal.get("party_a") or "First Party"),
+        ("Party B", deal.get("party_b") or "Second Party"),
+    ]
+    if deal.get("contract_value"):
+        meta_rows.append(("Contract Value", str(deal["contract_value"])))
+    if deal.get("tenure_or_timeline"):
+        meta_rows.append(("Term / Timeline", str(deal["tenure_or_timeline"])))
+    if deal.get("governing_law"):
+        meta_rows.append(("Governing Law", str(deal["governing_law"])))
+
+    meta_table = doc.add_table(rows=len(meta_rows), cols=2)
+    meta_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    meta_table.autofit = False
+    for r_idx, (k, v) in enumerate(meta_rows):
+        c0 = meta_table.cell(r_idx, 0)
+        c1 = meta_table.cell(r_idx, 1)
+        set_cell_background(c0, "F8FAFC")
+        set_cell_background(c1, "FFFFFF")
+        p0 = c0.paragraphs[0]
+        r0 = p0.add_run(k)
+        r0.font.size = Pt(8.5)
+        r0.font.bold = True
+        r0.font.color.rgb = RGBColor(71, 85, 105)
+        p1 = c1.paragraphs[0]
+        r1 = p1.add_run(str(v))
+        r1.font.size = Pt(9)
+        r1.font.color.rgb = RGBColor(15, 23, 42)
+
+    doc.add_paragraph()
+
+    # 4. Risk Posture & Verification Summary Table
     summary_table = doc.add_table(rows=2, cols=3)
     summary_table.alignment = WD_TABLE_ALIGNMENT.CENTER
     summary_table.autofit = False
 
-    # Row 0: Labels
-    labels = ["STATUTORY RISK GRADE", "COMPLIANCE SCORE", "VERIFICATION STATUS"]
+    labels = ["EXECUTION POSTURE", "WEIGHTED RISK INDEX", "VERIFICATION STATUS"]
     for i, label in enumerate(labels):
         cell = summary_table.cell(0, i)
-        set_cell_background(cell, "F1F5F9")  # Slate-100
+        set_cell_background(cell, "F1F5F9")
         p = cell.paragraphs[0]
         r = p.add_run(label)
         r.font.size = Pt(8)
@@ -85,161 +168,222 @@ def build_redlined_docx(
         r.font.color.rgb = RGBColor(100, 116, 139)
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    # Row 1: Values
-    risk_color = RGBColor(220, 38, 38) if overall_risk.upper() in ("HIGH", "CRITICAL") else (
-        RGBColor(217, 119, 6) if overall_risk.upper() in ("MODERATE", "MEDIUM") else RGBColor(16, 149, 193)
+    dec = executive_decision or {}
+    decision_label = str(dec.get("decision") or (
+        "DO NOT SIGN AS DRAFTED" if overall_risk.upper() in ("HIGH", "CRITICAL")
+        else ("SIGN WITH AMENDMENTS" if overall_risk.upper() in ("MODERATE", "MEDIUM") else "READY TO SIGN")
+    )).replace("_", " ")
+
+    risk_color = (
+        RGBColor(185, 28, 28) if overall_risk.upper() in ("HIGH", "CRITICAL")
+        else (RGBColor(180, 83, 9) if overall_risk.upper() in ("MODERATE", "MEDIUM") else RGBColor(4, 120, 87))
     )
     val_cells = [
-        (overall_risk.upper(), risk_color),
-        (f"{risk_score} / 100", RGBColor(15, 23, 42)),
-        ("LAWYER SEALED" if is_lawyer_verified else "AI STATUTORY AUDITED", RGBColor(5, 150, 105) if is_lawyer_verified else RGBColor(37, 99, 235))
+        (decision_label, risk_color),
+        (f"{risk_score} / 100 ({overall_risk.upper()})", RGBColor(15, 23, 42)),
+        (
+            f"ADVOCATE VERIFIED ({lawyer_name})" if (is_lawyer_verified and lawyer_name) else "AUTOMATED LEGAL REVIEW",
+            RGBColor(4, 120, 87) if is_lawyer_verified else RGBColor(30, 64, 175),
+        ),
     ]
     for i, (val, color) in enumerate(val_cells):
         cell = summary_table.cell(1, i)
         set_cell_background(cell, "FFFFFF")
         p = cell.paragraphs[0]
         r = p.add_run(val)
-        r.font.size = Pt(11)
+        r.font.size = Pt(10)
         r.font.bold = True
         r.font.color.rgb = color
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    doc.add_paragraph()  # Spacing
+    doc.add_paragraph()
 
-    # 5. Executive Summary
-    if executive_summary:
+    # 5. Executive Decision & Counsel Summary
+    if executive_summary or dec.get("bottom_line"):
         h1 = doc.add_heading(level=1)
-        h1_run = h1.add_run("1. Executive Statutory Risk Summary")
+        h1_run = h1.add_run("1. Executive Counsel Assessment")
         h1_run.font.size = Pt(13)
         h1_run.font.color.rgb = RGBColor(24, 43, 73)
 
-        exec_p = doc.add_paragraph()
-        exec_p.paragraph_format.left_indent = Inches(0.2)
-        exec_p.paragraph_format.right_indent = Inches(0.2)
-        exec_p.paragraph_format.space_after = Pt(12)
-        exec_run = exec_p.add_run(executive_summary)
-        exec_run.font.size = Pt(10)
-        exec_run.font.italic = True
-        exec_run.font.color.rgb = RGBColor(51, 65, 85)
+        if dec.get("bottom_line"):
+            bl_p = doc.add_paragraph()
+            bl_r = bl_p.add_run(f"Recommendation: {dec['bottom_line']}")
+            bl_r.font.bold = True
+            bl_r.font.size = Pt(10)
+            bl_r.font.color.rgb = RGBColor(15, 23, 42)
 
-    # 6. Clause-by-Clause Redlines
+        if dec.get("top_issues"):
+            for ti in dec["top_issues"]:
+                tp = doc.add_paragraph(style="List Bullet")
+                tr = tp.add_run(str(ti))
+                tr.font.size = Pt(9.5)
+                tr.font.color.rgb = RGBColor(51, 65, 85)
+
+        if executive_summary:
+            exec_p = doc.add_paragraph()
+            exec_p.paragraph_format.space_before = Pt(4)
+            exec_p.paragraph_format.space_after = Pt(10)
+            exec_run = exec_p.add_run(executive_summary)
+            exec_run.font.size = Pt(9.5)
+            exec_run.font.color.rgb = RGBColor(51, 65, 85)
+
+    # 6. Findings & Inline Redlines (Non-Compliant / Actionable Findings First, Clean Clauses Compact)
+    actionable = [c for c in clauses if not c.get("is_compliant") and str(c.get("risk_level", "")).upper() != "COMPLIANT"]
+    compliant = [c for c in clauses if c.get("is_compliant") or str(c.get("risk_level", "")).upper() == "COMPLIANT"]
+
     h2 = doc.add_heading(level=1)
-    h2_run = h2.add_run("2. Contract Clauses & Statutory Redline Draft")
+    h2_run = h2.add_run("2. Risk Findings & Targeted Redlines")
     h2_run.font.size = Pt(13)
     h2_run.font.color.rgb = RGBColor(24, 43, 73)
 
-    instructions = doc.add_paragraph()
-    inst_run = instructions.add_run(
-        "Legend: Strikethrough Red = Unfavorable / Statutorily Non-Compliant Original Text. "
-        "Underlined Green = Proposed Safe Statutory Redline under Bangladesh Jurisprudence."
+    legend_p = doc.add_paragraph()
+    legend_r = legend_p.add_run(
+        "Redline Legend: Red Strikethrough = Language to Delete | Green Underline = Proposed Replacement Text."
     )
-    inst_run.font.size = Pt(8.5)
-    inst_run.font.italic = True
-    inst_run.font.color.rgb = RGBColor(100, 116, 139)
+    legend_r.font.size = Pt(8.5)
+    legend_r.font.italic = True
+    legend_r.font.color.rgb = RGBColor(100, 116, 139)
 
-    for idx, cl in enumerate(clauses, start=1):
+    for idx, cl in enumerate(actionable, start=1):
+        fid = cl.get("finding_id") or f"F-{idx:02d}"
         clause_num = str(cl.get("clause_number", idx)).replace("§", "").strip()
         clause_title = cl.get("clause_title") or cl.get("title") or f"Clause {clause_num}"
-        risk_level = str(cl.get("risk_level", "LOW")).upper()
-        original_text = cl.get("original_text", "").strip()
-        redline = cl.get("proposed_safe_redline") or cl.get("redline_suggestion", "")
-        statute = cl.get("statute_reference") or cl.get("statute_citation", "")
-        guidance = cl.get("negotiation_guidance") or cl.get("legal_explanation", "")
+        risk_level = str(cl.get("risk_level", "MODERATE")).upper()
+        priority = str(cl.get("priority") or "SHOULD_FIX").replace("_", " ")
+        headline = cl.get("issue_headline") or ""
+        original_text = str(cl.get("original_text") or "").strip()
+        redline = str(cl.get("proposed_safe_redline") or cl.get("redline_suggestion") or "").strip()
+        fallback = str(cl.get("fallback_position") or "").strip()
+        statute = str(cl.get("statute_reference") or cl.get("statute_citation") or "").strip()
+        explanation = str(cl.get("legal_explanation") or "").strip()
+        impact = str(cl.get("commercial_impact") or "").strip()
+        guidance = str(cl.get("negotiation_guidance") or "").strip()
 
-        # Heading per clause
         cl_head = doc.add_paragraph()
-        cl_head.paragraph_format.space_before = Pt(12)
-        cl_head.paragraph_format.space_after = Pt(4)
-        
-        num_run = cl_head.add_run(f"Clause {clause_num}. {clause_title} ")
+        cl_head.paragraph_format.space_before = Pt(10)
+        cl_head.paragraph_format.space_after = Pt(3)
+
+        head_title = f"[{fid}] {clause_num} — {clause_title}"
+        if headline:
+            head_title += f": {headline}"
+        num_run = cl_head.add_run(head_title + " ")
         num_run.font.bold = True
-        num_run.font.size = Pt(11)
+        num_run.font.size = Pt(10.5)
         num_run.font.color.rgb = RGBColor(15, 23, 42)
 
-        # Risk Tag
-        tag_run = cl_head.add_run(f"[{risk_level}]")
+        tag_run = cl_head.add_run(f"[{risk_level} · {priority}]")
         tag_run.font.bold = True
-        tag_run.font.size = Pt(9)
+        tag_run.font.size = Pt(8.5)
         if risk_level in ("HIGH", "CRITICAL"):
-            tag_run.font.color.rgb = RGBColor(220, 38, 38)
-        elif risk_level in ("MODERATE", "MEDIUM", "REVIEW_NEEDED"):
-            tag_run.font.color.rgb = RGBColor(217, 119, 6)
+            tag_run.font.color.rgb = RGBColor(185, 28, 28)
         else:
-            tag_run.font.color.rgb = RGBColor(16, 149, 193)
+            tag_run.font.color.rgb = RGBColor(180, 83, 9)
 
-        # Body paragraph containing the actual Redline markup
-        body_p = doc.add_paragraph()
-        body_p.paragraph_format.left_indent = Inches(0.2)
-        body_p.paragraph_format.space_after = Pt(4)
+        if explanation:
+            exp_p = doc.add_paragraph()
+            exp_p.paragraph_format.left_indent = Inches(0.18)
+            exp_p.paragraph_format.space_after = Pt(3)
+            er = exp_p.add_run(explanation)
+            er.font.size = Pt(9.2)
+            er.font.color.rgb = RGBColor(51, 65, 85)
+
+        if impact:
+            imp_p = doc.add_paragraph()
+            imp_p.paragraph_format.left_indent = Inches(0.18)
+            imp_p.paragraph_format.space_after = Pt(3)
+            ir_lbl = imp_p.add_run("Commercial Impact: ")
+            ir_lbl.font.bold = True
+            ir_lbl.font.size = Pt(8.8)
+            ir = imp_p.add_run(impact)
+            ir.font.size = Pt(8.8)
+            ir.font.color.rgb = RGBColor(71, 85, 105)
+
+        if statute:
+            st_p = doc.add_paragraph()
+            st_p.paragraph_format.left_indent = Inches(0.18)
+            st_p.paragraph_format.space_after = Pt(4)
+            sr_lbl = st_p.add_run("Legal Basis: ")
+            sr_lbl.font.bold = True
+            sr_lbl.font.size = Pt(8.8)
+            sr = st_p.add_run(statute)
+            sr.font.size = Pt(8.8)
+            sr.font.color.rgb = RGBColor(30, 64, 175)
 
         if redline and original_text:
-            # 1) Strikethrough Original Text (Red)
-            strike_run = body_p.add_run(original_text + " ")
-            strike_run.font.strike = True
-            strike_run.font.color.rgb = RGBColor(220, 38, 38)
-            strike_run.font.size = Pt(10)
-
-            # 2) Inserted Statutory Compliant Text (Green Underline)
-            insert_run = body_p.add_run(redline.strip())
-            insert_run.font.underline = True
-            insert_run.font.bold = True
-            insert_run.font.color.rgb = RGBColor(16, 149, 100)
-            insert_run.font.size = Pt(10)
-
+            diff_p = doc.add_paragraph()
+            diff_p.paragraph_format.left_indent = Inches(0.22)
+            diff_p.paragraph_format.space_after = Pt(4)
+            lbl_r = diff_p.add_run("Proposed Amendment (Track Changes): ")
+            lbl_r.font.bold = True
+            lbl_r.font.size = Pt(8.8)
+            lbl_r.font.color.rgb = RGBColor(15, 23, 42)
+            _add_word_level_diff_runs(diff_p, original_text, redline)
         elif original_text:
-            # Compliant / Unchanged text
-            normal_run = body_p.add_run(original_text)
-            normal_run.font.size = Pt(10)
-            normal_run.font.color.rgb = RGBColor(51, 65, 85)
+            orig_p = doc.add_paragraph()
+            orig_p.paragraph_format.left_indent = Inches(0.22)
+            orig_p.paragraph_format.space_after = Pt(4)
+            or_r = orig_p.add_run(f'Evidence Quote: "{original_text}"')
+            or_r.font.italic = True
+            or_r.font.size = Pt(9)
+            or_r.font.color.rgb = RGBColor(71, 85, 105)
 
-        # Statutory Rationale Box (Callout)
-        if statute or guidance:
-            callout = doc.add_paragraph()
-            callout.paragraph_format.left_indent = Inches(0.4)
-            callout.paragraph_format.space_after = Pt(8)
-            
-            c_tag = callout.add_run("▶ Statutory & Negotiation Rationale: ")
-            c_tag.font.bold = True
-            c_tag.font.size = Pt(8.5)
-            c_tag.font.color.rgb = RGBColor(71, 85, 105)
-
-            c_text_parts = []
-            if statute:
-                c_text_parts.append(f"Statute: {statute}")
+        if fallback or guidance:
+            neg_p = doc.add_paragraph()
+            neg_p.paragraph_format.left_indent = Inches(0.22)
+            neg_p.paragraph_format.space_after = Pt(6)
+            parts = []
+            if fallback:
+                parts.append(f"Fallback Position: {fallback}")
             if guidance:
-                c_text_parts.append(guidance)
+                parts.append(f"Negotiation Note: {guidance}")
+            nr = neg_p.add_run(" | ".join(parts))
+            nr.font.size = Pt(8.5)
+            nr.font.color.rgb = RGBColor(71, 85, 105)
 
-            c_body = callout.add_run(" | ".join(c_text_parts))
-            c_body.font.size = Pt(8.5)
-            c_body.font.italic = True
-            c_body.font.color.rgb = RGBColor(100, 116, 139)
+    if compliant:
+        h_comp = doc.add_heading(level=2)
+        hc_r = h_comp.add_run(f"Reviewed Clauses With No Material Issues ({len(compliant)})")
+        hc_r.font.size = Pt(11)
+        hc_r.font.color.rgb = RGBColor(4, 120, 87)
+        for cc in compliant:
+            cp = doc.add_paragraph(style="List Bullet")
+            cr = cp.add_run(
+                f"{cc.get('clause_number', '')} — {cc.get('clause_title', '')}: No material statutory or commercial defect identified."
+            )
+            cr.font.size = Pt(9)
+            cr.font.color.rgb = RGBColor(71, 85, 105)
 
-    # 7. Missing Provisions Gap Analysis (if any)
+    # 7. Missing Provisions Gap Analysis + Ready-to-Insert Drafts
     if missing_provisions:
         doc.add_page_break()
         h3 = doc.add_heading(level=1)
-        h3_run = h3.add_run("3. Missing Essential Protective Provisions (Omissions)")
+        h3_run = h3.add_run("3. Missing Essential Provisions & Draft Clauses")
         h3_run.font.size = Pt(13)
         h3_run.font.color.rgb = RGBColor(24, 43, 73)
 
-        warn_p = doc.add_paragraph()
-        warn_r = warn_p.add_run(
-            "Note: Under Bangladesh law, terms not articulated in writing cannot be enforced later. "
-            "The following mandatory safeguards must be inserted before signing:"
-        )
-        warn_r.font.size = Pt(9.5)
-        warn_r.font.italic = True
-
         for m in missing_provisions:
-            mp = doc.add_paragraph(style='List Bullet')
-            mp.paragraph_format.space_after = Pt(4)
-            m_title = mp.add_run(f"{m.get('title')}: ")
+            mp = doc.add_paragraph(style="List Bullet")
+            mp.paragraph_format.space_after = Pt(3)
+            m_title = mp.add_run(f"{m.get('title')} [{m.get('severity', 'MODERATE')}]: ")
             m_title.font.bold = True
             m_title.font.size = Pt(9.5)
 
             m_desc = mp.add_run(f"{m.get('risk_explanation')} (Reference: {m.get('statutory_reference')})")
-            m_desc.font.size = Pt(9.5)
+            m_desc.font.size = Pt(9.2)
             m_desc.font.color.rgb = RGBColor(71, 85, 105)
+
+            draft = str(m.get("suggested_clause_draft") or "").strip()
+            if draft:
+                dp = doc.add_paragraph()
+                dp.paragraph_format.left_indent = Inches(0.35)
+                dp.paragraph_format.space_after = Pt(6)
+                dr_lbl = dp.add_run("Suggested Clause Draft: ")
+                dr_lbl.font.bold = True
+                dr_lbl.font.size = Pt(8.8)
+                dr_lbl.font.color.rgb = RGBColor(4, 120, 87)
+                dr_txt = dp.add_run(draft)
+                dr_txt.font.size = Pt(9)
+                dr_txt.font.color.rgb = RGBColor(30, 41, 59)
 
     # 8. Stamp Duty & Formal Execution Formalities
     if stamp_duty_advisory:
@@ -254,9 +398,9 @@ def build_redlined_docx(
         sd_run.font.size = Pt(9.5)
         sd_run.font.color.rgb = RGBColor(51, 65, 85)
 
-    # 9. Lawyer Sign-off & Digital Bar Council Seal
+    # 9. Advocate Verification Block
     h5 = doc.add_heading(level=1)
-    h5_run = h5.add_run("5. Advocate Statutory Verification & Signature Block")
+    h5_run = h5.add_run("5. Advocate Verification & Sign-Off")
     h5_run.font.size = Pt(13)
     h5_run.font.color.rgb = RGBColor(24, 43, 73)
 
@@ -264,23 +408,22 @@ def build_redlined_docx(
     seal_p.paragraph_format.left_indent = Inches(0.2)
     if is_lawyer_verified and lawyer_name:
         s_run = seal_p.add_run(
-            f"Vetted and approved by Advocate {lawyer_name}.\n"
-            f"Notes: {lawyer_notes or 'All proposed redlines align with codified statutory provisions of Bangladesh.'}\n"
-            f"Status: DIGITALLY SEALED & VERIFIED"
+            f"Reviewed and verified by Advocate {lawyer_name}.\n"
+            f"Advocate Notes: {lawyer_notes or 'Proposed redlines verified under applicable Bangladesh law.'}\n"
+            f"Status: VERIFIED"
         )
         s_run.font.size = Pt(9.5)
         s_run.font.bold = True
-        s_run.font.color.rgb = RGBColor(5, 150, 105)
+        s_run.font.color.rgb = RGBColor(4, 120, 87)
     else:
         s_run = seal_p.add_run(
-            "Draft generated autonomously via Advotech Copilot Statutory Engine.\n"
-            "Pending formal review and digital seal from an Advocate of the Supreme Court of Bangladesh."
+            "Automated pre-execution legal risk memorandum generated by Advotech Copilot.\n"
+            "Pending formal review and sign-off by an enrolled Advocate of Bangladesh."
         )
         s_run.font.size = Pt(9)
         s_run.font.italic = True
         s_run.font.color.rgb = RGBColor(100, 116, 139)
 
-    # Output to in-memory bytes
     buffer = io.BytesIO()
     doc.save(buffer)
     buffer.seek(0)

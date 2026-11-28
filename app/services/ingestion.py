@@ -75,8 +75,13 @@ class DocumentProcessor:
 
     def process_docx(self, docx_path: str) -> List[str]:
         doc = docx.Document(docx_path)
-        full_text = [para.text.strip() for para in doc.paragraphs if para.text.strip()]
-        combined_text = "\n".join(full_text)
+        parts = [para.text.strip() for para in doc.paragraphs if para.text.strip()]
+        for table in getattr(doc, "tables", []):
+            for row in table.rows:
+                row_cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if row_cells:
+                    parts.append(" | ".join(row_cells))
+        combined_text = "\n".join(parts)
         return self._split_text(combined_text)
 
     def _ocr_google_vision(self, image_path: str) -> str:
@@ -290,7 +295,7 @@ class DocumentProcessor:
         lens_api = self._create_lens_api()
         return await self._run_hybrid_ocr(lens_api, image_path)
 
-    async def extract_pdf_text(self, pdf_path: str) -> str:
+    async def extract_pdf_text(self, pdf_path: str, include_page_markers: bool = False) -> str:
         """Extracts PDF text, defaulting to OCR and only trusting clean English text layers.
 
         Each page is assessed independently: pages whose embedded text layer is verified
@@ -307,6 +312,15 @@ class DocumentProcessor:
                 f"Document exceeds maximum allowable page limit of {MAX_DOCUMENT_PAGES} pages (uploaded: {len(pages)} pages). "
                 "Please split the document into smaller sections before uploading."
             )
+
+        def _join_pages(items: List[str]) -> str:
+            if not include_page_markers:
+                return "\n\n".join(t for t in items if t).strip()
+            marked: List[str] = []
+            for p_idx, p_txt in enumerate(items, start=1):
+                if p_txt and p_txt.strip():
+                    marked.append(f"[[PAGE:{p_idx}]]\n{p_txt.strip()}")
+            return "\n\n".join(marked).strip()
 
         page_texts: List[str] = []
         ocr_pages: List[int] = []
@@ -337,7 +351,7 @@ class DocumentProcessor:
         # Fast path: every page verified as clean English digital text.
         if not ocr_pages:
             print(f"[INFO] All {len(pages)} page(s) verified as clean English digital text.")
-            return "\n".join(t for t in page_texts if t).strip()
+            return _join_pages(page_texts)
 
         detail = "; ".join(bad_reasons[:3])
         if len(bad_reasons) > 3:
@@ -370,18 +384,18 @@ class DocumentProcessor:
                     page_outputs.append(page_texts[index])
                 await asyncio.sleep(0.3)
 
-            combined = "\n\n".join(t for t in page_outputs if t).strip()
+            combined = _join_pages(page_outputs)
             if combined:
                 return combined
 
-            fallback = "\n".join(t for t in page_texts if t).strip()
+            fallback = _join_pages(page_texts)
             if fallback:
                 print("[WARN] Hybrid OCR returned empty text; falling back to pypdf extracted text.")
                 return fallback
             return ""
         except Exception as ocr_err:
             print(f"[WARN] PDF OCR failed ({ocr_err}).")
-            fallback = "\n".join(t for t in page_texts if t).strip()
+            fallback = _join_pages(page_texts)
             if fallback:
                 print("[WARN] Falling back to pypdf extracted text.")
                 return fallback
@@ -432,7 +446,11 @@ class DocumentProcessor:
 doc_processor = DocumentProcessor()
 
 
-async def extract_text_from_file(filename: str, content: bytes) -> str:
+async def extract_text_from_file(
+    filename: str,
+    content: bytes,
+    include_page_markers: bool = False,
+) -> str:
     ext = os.path.splitext(filename)[1].lower()
 
     if ext in [".txt", ".md"]:
@@ -453,7 +471,13 @@ async def extract_text_from_file(filename: str, content: bytes) -> str:
         if ext in [".docx", ".doc"]:
             try:
                 doc = docx.Document(temp_file_path)
-                return "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
+                parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+                for table in getattr(doc, "tables", []):
+                    for row in table.rows:
+                        row_cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                        if row_cells:
+                            parts.append(" | ".join(row_cells))
+                return "\n".join(parts)
             except Exception:
                 raise ValueError(
                     "Legacy Word 97-2003 (.doc) binary format cannot be read directly. "
@@ -461,10 +485,14 @@ async def extract_text_from_file(filename: str, content: bytes) -> str:
                 )
 
         if ext == ".pdf":
-            return await doc_processor.extract_pdf_text(temp_file_path)
+            return await doc_processor.extract_pdf_text(
+                temp_file_path,
+                include_page_markers=include_page_markers,
+            )
 
         if ext in [".png", ".jpg", ".jpeg", ".webp"]:
-            return await doc_processor.extract_image_text(temp_file_path)
+            text = await doc_processor.extract_image_text(temp_file_path)
+            return f"[[PAGE:1]]\n{text}" if (include_page_markers and text) else text
 
         raise ValueError(f"Unsupported file format: {ext}")
     finally:

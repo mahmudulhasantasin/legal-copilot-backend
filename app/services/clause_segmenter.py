@@ -411,10 +411,20 @@ def _split_inline_title_and_body(rest: str) -> Tuple[str, str]:
     return " ".join(words[:6]).rstrip(":.,-। "), clean
 
 
+_PAGE_MARKER_RE = re.compile(r"^\[\[PAGE:(\d+)\]\]$")
+
+
+def strip_page_markers(text: str) -> str:
+    """Removes internal [[PAGE:N]] ingestion markers from contract text."""
+    if not text:
+        return ""
+    return re.sub(r"(?m)^\[\[PAGE:\d+\]\]\s*\n?", "", text).strip()
+
+
 def extract_clauses_from_text(raw_text: str) -> List[Dict[str, Any]]:
     """
     Splits contract text into distinct structured clauses preserving original
-    numbering and headings. Supports English and Bengali legal drafting formats.
+    numbering, headings, and source page numbers. Supports English and Bengali legal drafting formats.
     """
     if not raw_text or not raw_text.strip():
         return []
@@ -422,6 +432,8 @@ def extract_clauses_from_text(raw_text: str) -> List[Dict[str, Any]]:
     lines = raw_text.splitlines()
     clauses: List[Dict[str, Any]] = []
 
+    current_page: Optional[int] = None
+    clause_page: Optional[int] = None
     current_number: Optional[str] = None
     current_title: Optional[str] = None
     current_lines: List[str] = []
@@ -434,10 +446,16 @@ def extract_clauses_from_text(raw_text: str) -> List[Dict[str, Any]]:
                     "source_clause_number": _normalize_digits(current_number),
                     "clause_title": current_title or f"Clause {_normalize_digits(current_number)}",
                     "clause_text": body,
+                    "page_number": clause_page,
                 })
 
     for line in lines:
         stripped = line.strip()
+        page_m = _PAGE_MARKER_RE.match(stripped)
+        if page_m:
+            current_page = int(page_m.group(1))
+            continue
+
         if not stripped:
             if current_lines:
                 current_lines.append("")
@@ -497,6 +515,7 @@ def extract_clauses_from_text(raw_text: str) -> List[Dict[str, Any]]:
             title_part, _ = _split_inline_title_and_body(rest_text)
             current_number = num_token
             current_title = title_part or f"Clause {_normalize_digits(num_token)}"
+            clause_page = current_page
             current_lines = [stripped]
         else:
             current_lines.append(line)
@@ -505,7 +524,8 @@ def extract_clauses_from_text(raw_text: str) -> List[Dict[str, Any]]:
 
     # Fallback: If regex matched fewer than 2 clauses, try blank-line paragraph splitting
     if len(clauses) < 2:
-        paragraphs = re.split(r"\n\s*\n+", raw_text.strip())
+        clean_raw = strip_page_markers(raw_text)
+        paragraphs = re.split(r"\n\s*\n+", clean_raw)
         fallback_clauses: List[Dict[str, Any]] = []
         for idx, p in enumerate(paragraphs, start=1):
             p_strip = p.strip()
@@ -516,6 +536,7 @@ def extract_clauses_from_text(raw_text: str) -> List[Dict[str, Any]]:
                 "source_clause_number": str(idx),
                 "clause_title": first_line,
                 "clause_text": p_strip,
+                "page_number": current_page,
             })
         if len(fallback_clauses) > len(clauses):
             return fallback_clauses
@@ -778,6 +799,79 @@ PLAYBOOK_CATEGORY_PROVISION_KEYWORDS: Dict[str, List[str]] = {
 }
 
 
+_PROVISION_DRAFTS: Dict[str, str] = {
+    "IP_ASSIGNMENT": (
+        "All custom deliverables, source code, documentation, and work product created specifically for the Client "
+        "under this Agreement shall vest exclusively in the Client upon milestone payment, and the Service Provider "
+        "hereby irrevocably assigns all right, title, and copyright therein pursuant to the Copyright Act, 2023."
+    ),
+    "DATA_BREACH_NOTICE": (
+        "The Service Provider shall notify the Client in writing within twenty-four (24) hours of discovering any "
+        "actual or reasonably suspected unauthorized access, disclosure, or security incident affecting Client data, "
+        "and shall fully cooperate in statutory remediation and notification."
+    ),
+    "THIRD_PARTY_OSS_WARRANTY": (
+        "The Service Provider warrants that no third-party or open-source software subject to copyleft licensing "
+        "obligations (such as GPL/AGPL) shall be incorporated into the deliverables without the Client's prior "
+        "written approval and complete bill-of-materials disclosure."
+    ),
+    "ADVANCE_PAYMENT_REFUND": (
+        "Upon termination or rescission prior to completion, the Service Provider shall refund within fifteen (15) "
+        "business days all unearned advance payments corresponding to unperformed milestones or rejected deliverables, "
+        "in accordance with Sections 64 and 65 of The Contract Act, 1872."
+    ),
+    "ACCEPTANCE_TESTING_CRITERIA": (
+        "Each deliverable shall undergo an objective User Acceptance Testing (UAT) period of fifteen (15) business days "
+        "against agreed written specifications. Deliverables shall not be deemed accepted until formal written sign-off "
+        "or failure to raise documented defects within the UAT window."
+    ),
+    "MUTUAL_IP_INDEMNIFICATION": (
+        "The Service Provider shall indemnify and hold harmless the Client against any third-party claims, damages, "
+        "and reasonable legal costs alleging that the deliverables infringe any copyright, patent, or trade secret."
+    ),
+    "STATUTORY_NOTICE_PERIOD": (
+        "Termination of employment shall strictly adhere to written notice periods and statutory separation/service "
+        "benefits prescribed under Sections 26 and 27 of the Bangladesh Labour Act, 2006 (or agreed contractual notice "
+        "if the Employee is engaged in a bona fide managerial/administrative capacity)."
+    ),
+    "PROVIDENT_FUND_GRATUITY": (
+        "Eligible employees shall receive statutory terminal benefits, gratuity, and contributory provident fund "
+        "entitlements in accordance with the Bangladesh Labour Act, 2006 and applicable company service rules."
+    ),
+    "RESTRAINT_OF_TRADE_LIMITATION": (
+        "Post-employment covenants shall be strictly limited to non-disclosure of proprietary trade secrets and "
+        "confidential business data, without imposing any unlawful restraint on trade or profession void under "
+        "Section 27 of The Contract Act, 1872."
+    ),
+    "SECURITY_DEPOSIT_RETURN": (
+        "The Landlord shall refund the Security Deposit in full within thirty (30) days of vacant handover of the "
+        "premises, subject only to itemized, mutually verified deductions for unpaid utility bills or physical damage "
+        "beyond normal wear and tear."
+    ),
+    "STAMP_DUTY_REGISTRATION": (
+        "This instrument shall be executed on appropriate non-judicial stamp paper under The Stamp Act, 1899 and, "
+        "where required by Section 17 of The Registration Act, 1908, duly registered before the jurisdictional "
+        "Sub-Registry Office."
+    ),
+    "STANDARD_EXCLUSIONS": (
+        "Confidential Information shall exclude information that enters the public domain without breach, was lawfully "
+        "known prior to disclosure, is independently developed, or is required to be disclosed by court order or law."
+    ),
+    "REASONABLE_TERM_SUNSET": (
+        "Confidentiality obligations hereunder shall remain binding for a period of three (3) years following "
+        "expiration or termination of this Agreement (and indefinitely only with respect to protected trade secrets)."
+    ),
+    "TERMINATION_RESTORATION": (
+        "Either party may terminate for uncured material breach following fifteen (15) days' written cure notice, "
+        "whereupon unearned advances for unperformed services shall be refunded within fifteen (15) business days."
+    ),
+    "DISPUTE_RESOLUTION_FORUM": (
+        "This Agreement shall be governed by the laws of Bangladesh. Unresolved disputes shall be referred to binding "
+        "arbitration seated in Dhaka under the Arbitration Act, 2001, with Dhaka courts retaining supervisory jurisdiction."
+    ),
+}
+
+
 def detect_missing_mandatory_provisions(
     clauses: List[Dict[str, Any]],
     domain: str,
@@ -813,6 +907,7 @@ def detect_missing_mandatory_provisions(
                 "statutory_reference": item["statutory_ref"],
                 "risk_explanation": item["risk_if_missing"],
                 "severity": item["severity"],
+                "suggested_clause_draft": _PROVISION_DRAFTS.get(item["provision_id"], ""),
             })
 
     if playbook_rules:
@@ -839,9 +934,69 @@ def detect_missing_mandatory_provisions(
                     "cannot be satisfied; add the required clause before signing."
                 ),
                 "severity": "HIGH" if str(rule.get("severity", "")).upper() in ("CRITICAL", "HIGH") else "MODERATE",
+                "suggested_clause_draft": str(rule.get("suggested_redline", "") or "")[:500],
             })
 
     return missing
+
+
+def extract_deal_metadata(
+    domain: str,
+    domain_name: str,
+    text: str,
+    party_a: str,
+    party_b: str,
+) -> Dict[str, Any]:
+    """Deterministically extracts deal-sheet metadata (value, reference, date, tenure, governing law, tax posture)."""
+    clean_text = strip_page_markers(text or "")
+    norm = _normalize_digits(clean_text)
+
+    ref_m = re.search(
+        r"(?:Agreement\s*Ref(?:erence)?|Contract\s*(?:No|ID|Ref)|Deed\s*Ref|দলিল\s*নং)\s*[:\-]\s*([^\n\r,;]+)",
+        norm,
+        re.IGNORECASE,
+    )
+    date_m = re.search(
+        r"(?:Date\s*of\s*Execution|Effective\s*Date|Dated|Executed\s*on|তারিখ)\s*[:\-]\s*([^\n\r,;]+)",
+        norm,
+        re.IGNORECASE,
+    )
+    val_m = re.search(
+        r"(?:BDT|TK|Taka|Tk\.|৳|USD|\$)\s*[\d,]+(?:\.\d{1,2})?(?:\s*\([^)]+\))?|[\d,]+\s*(?:টাকা|লক্ষ|কোটি)",
+        norm,
+        re.IGNORECASE,
+    )
+    tenure_m = re.search(
+        r"(?:within\s+\d+\s+(?:calendar|business|working)?\s*days|for\s+a\s+(?:term|period)\s+of\s+\d+\s+(?:years?|months?|days?)|\d+\s*(?:years?|months?)\s+term)",
+        norm,
+        re.IGNORECASE,
+    )
+    gov_m = re.search(
+        r"governed\s+by\s+(?:and\s+interpreted\s+in\s+accordance\s+with\s+)?(?:the\s+)?(laws\s+of\s+[A-Za-z\s]+)",
+        norm,
+        re.IGNORECASE,
+    )
+
+    worker_classification = None
+    if domain == "EMPLOYMENT_SERVICE":
+        if re.search(r"\b(?:managing\s+director|ceo|cto|cfo|manager|head\s+of|executive|director|ব্যবস্থাপক|নির্বাহী)\b", norm, re.IGNORECASE):
+            worker_classification = "LIKELY_MANAGERIAL_OR_SUPERVISORY (verify BLA 2006 s.2(65) exclusion)"
+        else:
+            worker_classification = "POTENTIAL_WORKER_UNDER_BLA_2006_S2_65"
+
+    return {
+        "domain": domain,
+        "domain_name": domain_name,
+        "party_a": party_a,
+        "party_b": party_b,
+        "agreement_reference": ref_m.group(1).strip() if ref_m else None,
+        "execution_date": date_m.group(1).strip() if date_m else None,
+        "contract_value": val_m.group(0).strip() if val_m else None,
+        "tenure_or_timeline": tenure_m.group(0).strip() if tenure_m else None,
+        "governing_law": gov_m.group(1).strip().rstrip(".") if gov_m else None,
+        "has_tax_tds_clause": bool(re.search(r"\b(?:tds|vds|vat|withholding\s+tax|আয়কর|ভ্যাট)\b", norm, re.IGNORECASE)),
+        "worker_classification": worker_classification,
+    }
 
 
 # ──────────────────────────────────────────────────────────

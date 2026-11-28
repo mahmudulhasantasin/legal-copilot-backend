@@ -133,6 +133,20 @@ class ContractMemo(Base):
     executive_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     clauses_analysis: Mapped[list[dict]] = mapped_column(JSON, default=list)
 
+    # ── Structured Audit Context & Gap Persistence ──
+    domain: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    domain_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    audited_for: Mapped[str | None] = mapped_column(String(30), default="CLIENT", nullable=True)
+    party_a: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    party_b: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    missing_provisions: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    stamp_duty_advisory: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deal_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
+    executive_decision: Mapped[dict] = mapped_column(JSON, default=dict)
+    risk_factors: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    audit_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
+    pii_redactions_count: Mapped[int] = mapped_column(Integer, default=0)
+
     # ── Metrics (denormalized for fast dashboard queries) ──
     high_risk_count: Mapped[int] = mapped_column(Integer, default=0)
     moderate_risk_count: Mapped[int] = mapped_column(Integer, default=0)

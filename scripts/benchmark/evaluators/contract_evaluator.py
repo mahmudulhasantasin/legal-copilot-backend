@@ -26,11 +26,33 @@ def _norm_clause_num(val: Any) -> str:
 
 def _match_violation(expected: Dict[str, Any], detected_risks: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     exp_num = _norm_clause_num(expected.get("clause_number"))
-    for r in detected_risks:
-        c_num = _norm_clause_num(r.get("source_clause_number") or r.get("clause_number"))
-        if exp_num and c_num == exp_num:
-            return r
-    return None
+    candidates = [
+        r for r in detected_risks
+        if exp_num and _norm_clause_num(r.get("source_clause_number") or r.get("clause_number")) == exp_num
+    ]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    # Multi-finding aware selection: pick the finding on that clause that best matches expected law/status/severity
+    exp_stat = str(expected.get("expected_statutory_status", "")).upper()
+    exp_sev = str(expected.get("expected_severity", "")).upper()
+    exp_kws = [str(k).translate(BN_TO_EN).lower() for k in expected.get("expected_law_keywords", [])]
+
+    def _score_candidate(r: Dict[str, Any]) -> tuple:
+        blob = " ".join([
+            str(r.get("violated_law", "")),
+            str(r.get("statute_verified_label", "")),
+            str(r.get("explanation", "")),
+        ]).translate(BN_TO_EN).lower()
+        kw_score = sum(1 for k in exp_kws if k in blob) if exp_kws else 0
+        stat_score = 1 if exp_stat and str(r.get("statutory_status", "")).upper() == exp_stat else 0
+        sev_score = 1 if exp_sev and str(r.get("severity", "")).upper() == exp_sev else 0
+        non_comp = 1 if not r.get("is_compliant", False) else 0
+        return (non_comp, stat_score, kw_score, sev_score)
+
+    return max(candidates, key=_score_candidate)
 
 
 def _has_summary_contradiction(memo_summary: str, detected_risks: List[Dict[str, Any]]) -> bool:
@@ -140,7 +162,12 @@ async def evaluate_contract_case(case: Dict[str, Any], dry_run: bool = False) ->
                 if str(r.get("severity", "")).upper() in ("HIGH", "MODERATE", "CRITICAL")
                 and not r.get("is_compliant", False)
             ]
-            precision = min(1.0, tp / len(flagged_noncompliant)) if flagged_noncompliant else 0.0
+            # Clause-level precision counts distinct flagged clauses so multiple findings on one clause aren't penalized as false positives
+            distinct_flagged_clauses = {
+                _norm_clause_num(r.get("source_clause_number") or r.get("clause_number"))
+                for r in flagged_noncompliant
+            }
+            precision = min(1.0, tp / len(distinct_flagged_clauses)) if distinct_flagged_clauses else 0.0
             f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
         else:
             # Compliant baseline contract: passing means no HIGH risk false positives
@@ -152,6 +179,13 @@ async def evaluate_contract_case(case: Dict[str, Any], dry_run: bool = False) ->
             recall = 1.0 if not high_fp else 0.0
             precision = recall
             f1 = recall
+
+        non_compliant_risks = [
+            r for r in detected_risks
+            if not r.get("is_compliant", False) and str(r.get("severity", "")).upper() != "COMPLIANT"
+        ]
+        grounded_count = sum(1 for r in non_compliant_risks if r.get("is_quote_grounded", True))
+        quote_grounding_rate = round(grounded_count / len(non_compliant_risks), 4) if non_compliant_risks else 1.0
 
         has_playbook = bool(case.get("playbook_rules"))
         if has_playbook:
@@ -225,6 +259,8 @@ async def evaluate_contract_case(case: Dict[str, Any], dry_run: bool = False) ->
             "playbook_label_ok": playbook_label_ok,
             "playbook_hits": len(playbook_risks) if has_playbook else 0,
             "summary_contradiction": contradiction,
+            "quote_grounding_rate": quote_grounding_rate,
+            "has_executive_decision": bool(res.get("executive_decision")),
             "detected_risk_count": len(detected_risks),
             "detected_risks_summary": risks_summary,
             "memo_summary_preview": str(res.get("memo_summary", ""))[:700],

@@ -51,16 +51,32 @@ def get_supabase() -> Client:
 # ──────────────────────────────────────────────────────────
 
 class ClauseAnalysisItem(BaseModel):
+    finding_id: Optional[str] = None
     clause_number: str
     clause_title: str
+    page_number: Optional[int] = None
+    clause_type: Optional[str] = "OTHER"
+    finding_category: Optional[str] = None
     risk_level: str
+    priority: Optional[str] = "CONSIDER"
+    confidence: Optional[str] = "HIGH"
     original_text: str
+    is_quote_grounded: Optional[bool] = True
     statute_reference: Optional[str] = None
+    statute_text: Optional[str] = None
+    statute_url: Optional[str] = None
+    verification_status: Optional[str] = None
+    issue_headline: Optional[str] = None
     legal_explanation: Optional[str] = None
+    commercial_impact: Optional[str] = None
+    missing_information: Optional[str] = None
     proposed_safe_redline: Optional[str] = None
+    fallback_position: Optional[str] = None
+    redline_mode: Optional[str] = None
     is_compliant: bool = False
     statutory_status: Optional[str] = None
     is_statute_verified: Optional[bool] = False
+    statute_verified_label: Optional[str] = None
     commercial_risk: Optional[str] = None
     negotiation_guidance: Optional[str] = None
 
@@ -73,17 +89,27 @@ class ContractMemoResponse(BaseModel):
     risk_grade: str = "MODERATE"
     risk_score: int
     executive_summary: str
+    executive_decision: Optional[Dict[str, Any]] = None
+    risk_factors: Optional[List[Dict[str, Any]]] = None
     counts: Dict[str, int]
     clauses: List[ClauseAnalysisItem]
     missing_provisions: Optional[List[Dict[str, Any]]] = None
+    domain: Optional[str] = None
+    domain_name: Optional[str] = None
+    party_a: Optional[str] = None
+    party_b: Optional[str] = None
+    deal_metadata: Optional[Dict[str, Any]] = None
+    audit_metadata: Optional[Dict[str, Any]] = None
     audited_for: Optional[str] = "CLIENT"
     stamp_duty_advisory: Optional[str] = None
     hitl_status: HITLStatus
     lawyer_name: Optional[str] = None
     lawyer_notes: Optional[str] = None
     lawyer_signature: Optional[str] = None
+    lawyer_verified_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     pii_redactions_count: Optional[int] = 0
+    language: Optional[str] = "en"
 
 
 class RequestVerificationResponse(BaseModel):
@@ -99,28 +125,174 @@ class RequestVerificationResponse(BaseModel):
 # HELPERS
 # ──────────────────────────────────────────────────────────
 
-def _calculate_metrics(clauses: List[dict], missing_provisions: Optional[List[dict]] = None) -> tuple[Dict[str, int], int, RiskLevel, str]:
-    high = sum(1 for c in clauses if str(c.get("risk_level", "")).lower() in ["high risk", "high", "critical"])
-    review = sum(1 for c in clauses if str(c.get("risk_level", "")).lower() in ["review needed", "moderate", "medium"])
-    compliant = sum(1 for c in clauses if c.get("is_compliant") or str(c.get("risk_level", "")).lower() in ["compliant", "low"])
-    missing_count = len(missing_provisions or [])
+_CLAUSE_TYPE_WEIGHTS: Dict[str, float] = {
+    "LIABILITY_CAP": 3.0,
+    "INDEMNITY": 3.0,
+    "TERMINATION": 2.5,
+    "PAYMENT_PENALTY": 2.5,
+    "IP": 2.5,
+    "DATA_PROTECTION": 2.5,
+    "NON_COMPETE": 2.5,
+    "REGISTRATION_STAMP": 2.5,
+    "DISPUTE": 2.0,
+    "TAX_TDS_VDS": 2.0,
+    "AMENDMENT": 1.8,
+    "CONFIDENTIALITY": 1.8,
+    "WARRANTY": 1.5,
+    "FORCE_MAJEURE": 1.5,
+    "SCOPE": 1.5,
+    "GOVERNING_LAW": 1.5,
+    "PARTIES": 1.0,
+    "BOILERPLATE": 0.8,
+    "OTHER": 1.2,
+}
 
-    # Transparent, bounded, monotonic risk score (0-100)
-    raw_score = high * 30 + missing_count * 15 + review * 10
-    score = min(100, max(10 if (high > 0 or review > 0 or missing_count > 0) else 0, raw_score))
+_CLAUSE_TYPE_LABELS: Dict[str, str] = {
+    "LIABILITY_CAP": "Liability & Damages Cap",
+    "INDEMNITY": "Indemnification Exposure",
+    "TERMINATION": "Termination & Restitution",
+    "PAYMENT_PENALTY": "Payment Terms & Penalties",
+    "IP": "Intellectual Property Rights",
+    "DATA_PROTECTION": "Data Privacy & Security",
+    "NON_COMPETE": "Restraint of Trade / Non-Compete",
+    "REGISTRATION_STAMP": "Registration & Stamp Compliance",
+    "DISPUTE": "Dispute Forum & Arbitration",
+    "TAX_TDS_VDS": "Tax / TDS & VAT Allocation",
+    "AMENDMENT": "Amendment & Variation Controls",
+    "CONFIDENTIALITY": "Confidentiality & Vicarious Liability",
+    "WARRANTY": "Warranties & Maintenance",
+    "FORCE_MAJEURE": "Force Majeure & Frustration",
+    "SCOPE": "Scope & Change Control",
+    "GOVERNING_LAW": "Governing Law & Jurisdiction",
+    "PARTIES": "Party Authority & Identification",
+    "BOILERPLATE": "General Boilerplate",
+    "OTHER": "Other Contractual Terms",
+}
 
-    if high > 0 or score >= 60:
+
+def _calculate_metrics(
+    clauses: List[dict],
+    missing_provisions: Optional[List[dict]] = None,
+) -> tuple[Dict[str, int], int, RiskLevel, str, List[Dict[str, Any]]]:
+    """
+    Explainable weighted risk scoring model:
+    Computes normalized score (0-100) from clause-type materiality weights x severity
+    plus mandatory missing-provision gaps, without inflating compliant counts.
+    """
+    critical = 0
+    high = 0
+    review = 0
+    low = 0
+    compliant = 0
+    not_analyzed = 0
+
+    bucket_points: Dict[str, Dict[str, Any]] = {}
+    total_weighted_points = 0.0
+
+    for c in clauses:
+        sev = str(c.get("risk_level") or c.get("severity") or "").upper()
+        raw_sev = str(c.get("severity") or sev).upper()
+        status = str(c.get("statutory_status") or "").upper()
+        is_comp = bool(c.get("is_compliant"))
+
+        if raw_sev == "NOT_ANALYZED" or status == "REVIEW_REQUIRED" and sev == "NOT_ANALYZED":
+            not_analyzed += 1
+            sev_mult = 0.35
+        elif is_comp or sev in ("COMPLIANT",):
+            compliant += 1
+            sev_mult = 0.0
+        elif raw_sev == "CRITICAL" or sev == "CRITICAL":
+            critical += 1
+            high += 1
+            sev_mult = 1.0
+        elif sev in ("HIGH", "HIGH RISK"):
+            high += 1
+            sev_mult = 0.85
+        elif sev in ("MODERATE", "MEDIUM", "REVIEW NEEDED"):
+            review += 1
+            sev_mult = 0.45
+        elif sev == "LOW":
+            if status == "FULLY_COMPLIANT":
+                compliant += 1
+                sev_mult = 0.0
+            else:
+                low += 1
+                sev_mult = 0.15
+        else:
+            compliant += 1
+            sev_mult = 0.0
+
+        if sev_mult > 0:
+            ctype = str(c.get("clause_type") or "OTHER").upper()
+            weight = _CLAUSE_TYPE_WEIGHTS.get(ctype, 1.2)
+            pts = weight * sev_mult * 7.5
+            total_weighted_points += pts
+            if ctype not in bucket_points:
+                bucket_points[ctype] = {
+                    "key": ctype,
+                    "label": _CLAUSE_TYPE_LABELS.get(ctype, ctype.replace("_", " ").title()),
+                    "count": 0,
+                    "weight": weight,
+                    "raw_points": 0.0,
+                }
+            bucket_points[ctype]["count"] += 1
+            bucket_points[ctype]["raw_points"] += pts
+
+    missing_list = missing_provisions or []
+    missing_count = len(missing_list)
+    if missing_count > 0:
+        missing_pts = 0.0
+        for m in missing_list:
+            m_sev = str(m.get("severity") or "MODERATE").upper()
+            missing_pts += 9.0 if m_sev in ("CRITICAL", "HIGH") else 5.0
+        total_weighted_points += missing_pts
+        bucket_points["MISSING_PROVISIONS"] = {
+            "key": "MISSING_PROVISIONS",
+            "label": "Missing Protective Provisions",
+            "count": missing_count,
+            "weight": 2.0,
+            "raw_points": missing_pts,
+        }
+
+    # Bounded smooth saturation onto 0-100 so 3 findings don't artificially max out at 100/100
+    if total_weighted_points <= 0:
+        score = 0
+    else:
+        raw_norm = round(100.0 * (1.0 - (2.718281828 ** (-total_weighted_points / 55.0))))
+        score = min(98 if (critical + high) < 6 else 100, max(12, raw_norm))
+
+    risk_factors: List[Dict[str, Any]] = []
+    if total_weighted_points > 0:
+        for b in sorted(bucket_points.values(), key=lambda x: x["raw_points"], reverse=True)[:6]:
+            contribution = round((b["raw_points"] / total_weighted_points) * score)
+            risk_factors.append({
+                "key": b["key"],
+                "label": b["label"],
+                "count": b["count"],
+                "weight": b["weight"],
+                "contribution": contribution,
+            })
+
+    if critical > 0 or high >= 2 or score >= 60:
         overall = RiskLevel.HIGH
         risk_grade = "HIGH"
-    elif review > 0 or missing_count > 0 or score >= 35:
+    elif high == 1 or review > 0 or missing_count > 0 or not_analyzed > 0 or score >= 30:
         overall = RiskLevel.MODERATE
         risk_grade = "MODERATE"
     else:
         overall = RiskLevel.LOW
         risk_grade = "LOW"
 
-    effective_compliant = max(compliant, len(clauses) - high - review)
-    return {"high_risk": high, "review_needed": review, "compliant": effective_compliant, "missing_count": missing_count}, score, overall, risk_grade
+    counts = {
+        "critical": critical,
+        "high_risk": high,
+        "review_needed": review,
+        "low_risk": low,
+        "compliant": compliant,
+        "not_analyzed": not_analyzed,
+        "missing_count": missing_count,
+    }
+    return counts, score, overall, risk_grade, risk_factors
 
 
 async def _upload_to_supabase(file_bytes: bytes, filename: str, user_id: int, content_type: str) -> str:
@@ -154,6 +326,7 @@ async def upload_and_audit(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
     audited_for: Optional[str] = Form("CLIENT"),
+    language: Optional[str] = Form("en"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -183,7 +356,7 @@ async def upload_and_audit(
     )
 
     try:
-        raw_text = await extract_text_from_file(file.filename, file_bytes)
+        raw_text = await extract_text_from_file(file.filename, file_bytes, include_page_markers=True)
     except ValueError as ve:
         raise HTTPException(400, str(ve))
     except Exception as e:
@@ -211,42 +384,51 @@ async def upload_and_audit(
         if pb and pb.rules_json:
             playbook_rules = pb.rules_json
 
+    lang_clean = "bn" if str(language or "").lower().startswith("bn") else "en"
+    audited_for_clean = (audited_for or "CLIENT").upper()
+
     # ✅ METRICS: Track Audit Latency
     async with timed_event(
         db, "audit_completed",
         user_id=current_user.id,
-        event_data={"file_ext": ext, "has_playbook": bool(playbook_rules), "audited_for": audited_for, "pii_redacted_count": pii_stats.get("total", 0)},
+        event_data={"file_ext": ext, "has_playbook": bool(playbook_rules), "audited_for": audited_for_clean, "pii_redacted_count": pii_stats.get("total", 0)},
         commit=False
     ):
         agent_output = await analyze_contract_risk_async(
             contract_text=sanitized_text,
             playbook_rules=playbook_rules,
-            audited_for=audited_for or "CLIENT"
+            audited_for=audited_for_clean,
+            language=lang_clean,
         )
 
     detected_risks = agent_output.get("detected_risks", [])
     missing_provisions = agent_output.get("missing_provisions", [])
     stamp_duty_advisory = agent_output.get("stamp_duty_advisory", "")
     memo_summary = agent_output.get("memo_summary", "Contract analyzed successfully.")
+    executive_decision = agent_output.get("executive_decision") or {}
+    deal_metadata = agent_output.get("deal_metadata") or {}
 
     ui_clauses = []
     for idx, risk in enumerate(detected_risks, start=1):
         severity = str(risk.get("severity", "MODERATE")).upper()
-        is_comp = severity in ["LOW", "COMPLIANT"] or risk.get("is_compliant", False)
+        is_comp = severity in ["COMPLIANT"] or bool(risk.get("is_compliant", False))
 
-        # ✅ CANONICAL RISK LABELS — must match frontend `normalizeRiskLevel()`
-        if severity in ("HIGH", "CRITICAL"):
+        # ✅ CANONICAL RISK LABELS — must match frontend normalizer
+        if severity == "CRITICAL":
+            risk_label = "CRITICAL"
+        elif severity == "HIGH":
             risk_label = "HIGH"
         elif severity in ("MODERATE", "MEDIUM"):
             risk_label = "MODERATE"
         elif severity == "NOT_ANALYZED":
-            # LLM outage row — must not look like a passing/compliant clause
-            risk_label = "MODERATE"
+            risk_label = "NOT_ANALYZED"
             is_comp = False
+        elif severity == "LOW" and not is_comp:
+            risk_label = "LOW"
         else:
             risk_label = "LOW"
+            is_comp = True
 
-        # Preserve original source clause number from the parsed AST
         raw_c_num = str(risk.get("source_clause_number") or risk.get("clause_number") or idx).strip()
         if not raw_c_num.startswith("§") and not raw_c_num.lower().startswith("clause"):
             clause_num_str = f"Clause {raw_c_num}"
@@ -254,36 +436,69 @@ async def upload_and_audit(
             clause_num_str = raw_c_num
 
         ui_clauses.append({
+            "finding_id": risk.get("finding_id") or "",
             "clause_number": clause_num_str,
             "clause_title": risk.get("clause_title", f"Clause {idx}"),
+            "page_number": risk.get("page_number"),
+            "clause_type": risk.get("clause_type", "OTHER"),
+            "finding_category": risk.get("finding_category", "COMPLIANT" if is_comp else "COMMERCIAL_EXPOSURE"),
             "risk_level": risk_label,
+            "priority": risk.get("priority", "NONE" if is_comp else "SHOULD_FIX"),
+            "confidence": risk.get("confidence", "HIGH"),
             "original_text": risk.get("flagged_text", ""),
-            "statute_reference": risk.get("violated_law", "Commercial Standard / General Contract Principle"),
+            "is_quote_grounded": risk.get("is_quote_grounded", True),
+            "statute_reference": risk.get("violated_law", "Commercial Standard"),
+            "statute_text": risk.get("statute_text", ""),
+            "statute_url": risk.get("statute_url"),
+            "verification_status": risk.get("verification_status", "COMMERCIAL_STANDARD"),
+            "issue_headline": risk.get("issue_headline", ""),
             "legal_explanation": risk.get("explanation", "Review required."),
-            "proposed_safe_redline": risk.get("recommendation"),
+            "commercial_impact": risk.get("commercial_impact", ""),
+            "missing_information": risk.get("missing_information", ""),
+            "proposed_safe_redline": "" if is_comp else (risk.get("recommendation") or ""),
+            "fallback_position": "" if is_comp else (risk.get("fallback_position") or ""),
+            "redline_mode": "NONE" if is_comp else (risk.get("redline_mode") or "MINIMAL_AMENDMENT"),
             "is_compliant": is_comp,
             "statutory_status": risk.get("statutory_status", "COMMERCIAL_ISSUE" if not is_comp else "FULLY_COMPLIANT"),
             "is_statute_verified": risk.get("is_statute_verified", False),
+            "statute_verified_label": risk.get("statute_verified_label", ""),
             "commercial_risk": risk_label,
-            "negotiation_guidance": risk.get("negotiation_guidance", "")
+            "negotiation_guidance": "" if is_comp else (risk.get("negotiation_guidance") or ""),
         })
 
     if not ui_clauses:
         ui_clauses.append({
+            "finding_id": "",
             "clause_number": "Clause 1",
             "clause_title": "General Compliance",
+            "clause_type": "OTHER",
+            "finding_category": "COMPLIANT",
             "risk_level": "LOW",
+            "priority": "NONE",
+            "confidence": "HIGH",
             "original_text": "Document scanned.",
-            "statute_reference": "N/A",
+            "is_quote_grounded": True,
+            "statute_reference": "Commercial Standard",
+            "verification_status": "COMMERCIAL_STANDARD",
+            "issue_headline": "No material risks detected",
             "legal_explanation": "No material risks detected.",
             "is_compliant": True,
             "statutory_status": "FULLY_COMPLIANT",
             "is_statute_verified": False,
             "commercial_risk": "LOW",
-            "negotiation_guidance": ""
+            "negotiation_guidance": "",
         })
 
-    counts, risk_score, risk_enum, risk_grade_str = _calculate_metrics(ui_clauses, missing_provisions)
+    counts, risk_score, risk_enum, risk_grade_str, risk_factors = _calculate_metrics(ui_clauses, missing_provisions)
+    pii_total = int(pii_stats.get("total", 0))
+    audit_metadata = {
+        "engine_version": agent_output.get("engine_version", "3.0.0"),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "total_parsed_clauses": agent_output.get("total_parsed_clauses", len(ui_clauses)),
+        "verified_citations_count": agent_output.get("verified_citations_count", 0),
+        "llm_degraded": bool(agent_output.get("llm_degraded", False)),
+        "language": lang_clean,
+    }
 
     contract = Contract(
         user_id=current_user.id,
@@ -307,10 +522,22 @@ async def upload_and_audit(
         risk_score=risk_score,
         executive_summary=memo_summary,
         clauses_analysis=ui_clauses,
+        domain=agent_output.get("domain"),
+        domain_name=agent_output.get("domain_name"),
+        audited_for=audited_for_clean,
+        party_a=agent_output.get("party_a"),
+        party_b=agent_output.get("party_b"),
+        missing_provisions=missing_provisions,
+        stamp_duty_advisory=stamp_duty_advisory,
+        deal_metadata=deal_metadata,
+        executive_decision=executive_decision,
+        risk_factors=risk_factors,
+        audit_metadata=audit_metadata,
+        pii_redactions_count=pii_total,
         high_risk_count=counts["high_risk"],
         moderate_risk_count=counts["review_needed"],
         compliant_count=counts["compliant"],
-        hitl_status=HITLStatus.NOT_REQUESTED
+        hitl_status=HITLStatus.NOT_REQUESTED,
     )
     db.add(memo)
 
@@ -338,13 +565,22 @@ async def upload_and_audit(
         risk_grade=risk_grade_str,
         risk_score=memo.risk_score,
         executive_summary=memo.executive_summary,
+        executive_decision=executive_decision,
+        risk_factors=risk_factors,
         counts=counts,
         clauses=[ClauseAnalysisItem(**c) for c in memo.clauses_analysis],
         missing_provisions=missing_provisions,
-        audited_for=audited_for or "CLIENT",
+        domain=memo.domain,
+        domain_name=memo.domain_name,
+        party_a=memo.party_a,
+        party_b=memo.party_b,
+        deal_metadata=deal_metadata,
+        audit_metadata=audit_metadata,
+        audited_for=audited_for_clean,
         stamp_duty_advisory=stamp_duty_advisory,
         hitl_status=memo.hitl_status,
-        pii_redactions_count=pii_stats.get("total", 0)
+        pii_redactions_count=pii_total,
+        language=lang_clean,
     )
 
 
@@ -479,10 +715,17 @@ async def get_my_contracts(
             "moderate_risk_count": m.moderate_risk_count,
             "medium_risk_count": m.moderate_risk_count,
             "compliant_count": m.compliant_count,
+            "missing_count": len(m.missing_provisions or []),
+            "domain": m.domain,
+            "domain_name": m.domain_name,
+            "party_a": m.party_a,
+            "party_b": m.party_b,
+            "audited_for": m.audited_for or "CLIENT",
             "executive_summary": m.executive_summary,
             "summary": m.executive_summary,
+            "executive_decision": m.executive_decision or {},
             "created_at": c.created_at,
-            "is_workspace_shared": c.is_workspace_shared,  # ✅ Returns True only for enterprise audits
+            "is_workspace_shared": c.is_workspace_shared,
             "is_lawyer_verified": m.hitl_status == HITLStatus.COMPLETED,
             "lawyer_notes": m.lawyer_notes,
             "lawyer_verified_at": m.lawyer_verified_at.isoformat() if m.lawyer_verified_at else None,
@@ -603,14 +846,20 @@ async def get_contract_detail(
 
     contract, memo = row
 
-    # ── Access check: owner OR same-enterprise user ──
+    # ── Access check: owner, same-enterprise user, assigned lawyer, or admin ──
     is_owner = contract.user_id == current_user.id
     is_same_enterprise = (
         current_user.enterprise_id is not None
         and contract.enterprise_id == current_user.enterprise_id
         and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
     )
-    if not (is_owner or is_same_enterprise):
+    is_assigned_lawyer = False
+    if current_user.role == UserRole.LAWYER and current_user.lawyer_profile:
+        lid = current_user.lawyer_profile.id
+        if memo.lawyer_id == lid or memo.hitl_current_offer_id == lid:
+            is_assigned_lawyer = True
+    is_admin = current_user.role == UserRole.ADMIN
+    if not (is_owner or is_same_enterprise or is_assigned_lawyer or is_admin):
         raise HTTPException(403, "Access denied.")
 
     # ── Lawyer name (if HITL was assigned/completed) ──
@@ -626,6 +875,10 @@ async def get_contract_detail(
             if lawyer_user:
                 lawyer_name = lawyer_user.full_name
 
+    saved_clauses = memo.clauses_analysis or []
+    counts, _, _, _, fallback_factors = _calculate_metrics(saved_clauses, memo.missing_provisions or [])
+    audit_meta = memo.audit_metadata or {}
+
     return ContractMemoResponse(
         memo_id=memo.id,
         contract_id=contract.id,
@@ -634,17 +887,27 @@ async def get_contract_detail(
         risk_grade=memo.overall_risk.value,
         risk_score=memo.risk_score,
         executive_summary=memo.executive_summary or "",
-        counts={
-            "high_risk": memo.high_risk_count,
-            "review_needed": memo.moderate_risk_count,
-            "compliant": memo.compliant_count,
-        },
-        clauses=[ClauseAnalysisItem(**c) for c in (memo.clauses_analysis or [])],
+        executive_decision=memo.executive_decision or {},
+        risk_factors=memo.risk_factors if memo.risk_factors else fallback_factors,
+        counts=counts,
+        clauses=[ClauseAnalysisItem(**c) for c in saved_clauses],
+        missing_provisions=memo.missing_provisions or [],
+        domain=memo.domain,
+        domain_name=memo.domain_name,
+        party_a=memo.party_a,
+        party_b=memo.party_b,
+        deal_metadata=memo.deal_metadata or {},
+        audit_metadata=audit_meta,
+        audited_for=memo.audited_for or "CLIENT",
+        stamp_duty_advisory=memo.stamp_duty_advisory,
         hitl_status=memo.hitl_status,
         lawyer_name=lawyer_name,
         lawyer_notes=memo.lawyer_notes,
         lawyer_signature=memo.lawyer_signature,
+        lawyer_verified_at=memo.lawyer_verified_at,
         completed_at=memo.completed_at,
+        pii_redactions_count=memo.pii_redactions_count or 0,
+        language=audit_meta.get("language", "en"),
     )
 
 
@@ -712,8 +975,11 @@ async def download_contract_redline_docx(
         risk_score=memo.risk_score or 0,
         executive_summary=memo.executive_summary or "",
         clauses=memo.clauses_analysis or [],
-        missing_provisions=memo.missing_provisions,
+        missing_provisions=memo.missing_provisions or [],
         stamp_duty_advisory=memo.stamp_duty_advisory,
+        deal_metadata=memo.deal_metadata or {},
+        executive_decision=memo.executive_decision or {},
+        audited_for=memo.audited_for or "CLIENT",
         lawyer_name=lawyer_name,
         lawyer_notes=memo.lawyer_notes,
         is_lawyer_verified=bool(memo.hitl_status == HITLStatus.COMPLETED or memo.signed_contract_path),
