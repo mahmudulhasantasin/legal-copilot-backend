@@ -87,6 +87,14 @@ def _resolve_key(name: str, fallback_env: Optional[str] = None) -> str:
     return (os.getenv(name) or "").strip()
 
 
+def get_gemini_proxy_config() -> tuple[Optional[str], Optional[dict[str, str]]]:
+    """Return optional `(base_url, extra_headers)` for routing Gemini via a regional proxy."""
+    base_url = _resolve_key("GEMINI_BASE_URL").rstrip("/") or None
+    secret = _resolve_key("GEMINI_PROXY_SECRET")
+    headers = {"x-proxy-secret": secret} if (base_url and secret) else None
+    return base_url, headers
+
+
 def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
     """
     Returns the production LLM with multi-tier automatic fallback.
@@ -122,6 +130,7 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
     groq_llm = None
 
     # 1. Gemini (3-tier auto-fallback waterfall: 3.5-flash-lite -> 3-flash-preview -> 3.1-flash-lite)
+    gemini_base_url, gemini_proxy_headers = get_gemini_proxy_config()
     if gemini_key:
         try:
             gemini_chain_list = []
@@ -129,14 +138,19 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
             for m_name in [gemini_m1, gemini_m2, gemini_m3]:
                 if m_name and m_name not in seen_models:
                     seen_models.add(m_name)
-                    m_llm = ChatGoogleGenerativeAI(
-                        model=m_name,
-                        google_api_key=gemini_key,
-                        temperature=0.1,
-                        max_output_tokens=8000,
-                        max_retries=1,
-                        timeout=60.0,
-                    )
+                    gemini_kwargs: dict[str, Any] = {
+                        "model": m_name,
+                        "google_api_key": gemini_key,
+                        "temperature": 0.1,
+                        "max_output_tokens": 8000,
+                        "max_retries": 1,
+                        "timeout": 60.0,
+                    }
+                    if gemini_base_url:
+                        gemini_kwargs["base_url"] = gemini_base_url
+                    if gemini_proxy_headers:
+                        gemini_kwargs["additional_headers"] = gemini_proxy_headers
+                    m_llm = ChatGoogleGenerativeAI(**gemini_kwargs)
                     gemini_chain_list.append((f"Gemini({m_name})", m_llm))
 
             gemini_llm = _chain_llms(gemini_chain_list)

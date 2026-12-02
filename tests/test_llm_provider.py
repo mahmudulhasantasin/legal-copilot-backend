@@ -103,3 +103,23 @@ def test_get_llm_three_tier_chain(monkeypatch):
     assert isinstance(llm, CustomFallbackLLM)
     assert llm.primary_name == "Gemini"
     assert "ZAI" in llm.fallback_name
+
+
+def test_get_llm_passes_gemini_proxy_config(monkeypatch):
+    monkeypatch.setattr(lp.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(lp.settings, "GEMINI_BASE_URL", "https://proxy.example.com/api/gemini-proxy/")
+    monkeypatch.setattr(lp.settings, "GEMINI_PROXY_SECRET", "proxy-secret-xyz")
+    monkeypatch.setattr(lp.settings, "GROQ_API_KEY", "")
+    monkeypatch.setattr(lp.settings, "ZAI_API_KEY", "")
+
+    base_url, headers = lp.get_gemini_proxy_config()
+    assert base_url == "https://proxy.example.com/api/gemini-proxy"
+    assert headers == {"x-proxy-secret": "proxy-secret-xyz"}
+
+    llm = get_llm()
+    first_gemini = llm
+    while isinstance(first_gemini, CustomFallbackLLM):
+        first_gemini = first_gemini.primary
+    assert first_gemini.base_url == "https://proxy.example.com/api/gemini-proxy"
+    assert first_gemini.additional_headers == {"x-proxy-secret": "proxy-secret-xyz"}
+

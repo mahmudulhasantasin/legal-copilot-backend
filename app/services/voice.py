@@ -349,7 +349,16 @@ async def _transcribe_with_gemini(
             models_to_try.append(candidate)
 
     prompt = _build_gemini_stt_prompt(language)
-    client = genai.Client(api_key=gemini_key)
+    base_url = _resolve_setting("GEMINI_BASE_URL").rstrip("/")
+    proxy_secret = _resolve_setting("GEMINI_PROXY_SECRET")
+    client_kwargs: Dict[str, Any] = {"api_key": gemini_key}
+    if base_url:
+        http_opts: Dict[str, Any] = {"base_url": base_url}
+        if proxy_secret:
+            http_opts["headers"] = {"x-proxy-secret": proxy_secret}
+        client_kwargs["http_options"] = genai_types.HttpOptions(**http_opts)
+
+    client = genai.Client(**client_kwargs)
     audio_part = genai_types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
     config = (
         genai_types.GenerateContentConfig(temperature=0.0)

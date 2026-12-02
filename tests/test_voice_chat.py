@@ -427,3 +427,35 @@ async def test_gemini_location_block_fast_skips_and_groq_retries_bn(monkeypatch)
     assert res["language"] == "bn"
     assert "কোম্পানি" in res["text"]
 
+
+@pytest.mark.asyncio
+async def test_gemini_stt_uses_proxy_base_url_and_secret(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "STT_PROVIDER", "gemini")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_BASE_URL", "https://proxy.example.com/api/gemini-proxy/")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_PROXY_SECRET", "secret-token-123")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "")
+
+    captured = {}
+    mock_gen = AsyncMock(return_value=SimpleNamespace(text="বাংলা আইনি প্রশ্ন"))
+
+    def fake_client(**kwargs):
+        captured.update(kwargs)
+        c = MagicMock()
+        c.aio.models.generate_content = mock_gen
+        return c
+
+    monkeypatch.setattr(voice_svc, "genai", SimpleNamespace(Client=fake_client))
+
+    res = await voice_svc.transcribe_audio(
+        b"OggS" + b"\x00" * 256,
+        filename="query.webm",
+        content_type="audio/webm",
+        language="bn",
+    )
+    assert res["provider"] == "gemini"
+    assert res["text"] == "বাংলা আইনি প্রশ্ন"
+    assert captured["http_options"].base_url == "https://proxy.example.com/api/gemini-proxy"
+    assert captured["http_options"].headers == {"x-proxy-secret": "secret-token-123"}
+
+

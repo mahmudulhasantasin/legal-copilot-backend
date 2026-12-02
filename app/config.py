@@ -58,6 +58,8 @@ class Settings(BaseSettings):
 
     # AI Model Keys
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+    GEMINI_BASE_URL: str = os.getenv("GEMINI_BASE_URL", "").strip().rstrip("/")
+    GEMINI_PROXY_SECRET: str = os.getenv("GEMINI_PROXY_SECRET", "").strip()
     # Gemini 3-tier waterfall chain: 1st -> 2nd -> 3rd
     GEMINI_PRIMARY_MODEL: str = os.getenv("GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
     GEMINI_SECONDARY_MODEL: str = os.getenv("GEMINI_SECONDARY_MODEL", "gemini-3-flash-preview")
