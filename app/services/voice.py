@@ -38,13 +38,12 @@ GEMINI_STT_TIMEOUT_S = 25.0
 
 LEGAL_STT_PROMPT_BN = (
     "বাংলাদেশের আইন, ধারা, অনুচ্ছেদ, চুক্তি, মামলা, নোটিশ, জামিন, "
-    "শ্রম আইন ২০০৬, দণ্ডবিধি ১৮৬০, ফৌজদারি কার্যবিধি, দেওয়ানি কার্যবিধি, "
-    "Contract Act 1872, Labour Act, Penal Code, Section 138।"
+    "চাকরি, বেতন, বরখাস্ত, জমি, দলিল, চেক বাউন্স, "
+    "শ্রম আইন ২০০৬, দণ্ডবিধি ১৮৬০, ফৌজদারি কার্যবিধি, দেওয়ানি কার্যবিধি।"
 )
 LEGAL_STT_PROMPT_AUTO = (
-    "বাংলাদেশের আইন, ধারা, চুক্তি, মামলা, নোটিশ, জামিন। "
-    "Bangladesh law, Contract Act 1872, Bangladesh Labour Act 2006, "
-    "Penal Code 1860, CrPC, CPC, Specific Relief Act, Section 138."
+    "বাংলাদেশের আইন, ধারা, চুক্তি, মামলা, নোটিশ, জামিন, "
+    "Contract Act 1872, Bangladesh Labour Act 2006, Penal Code 1860, Section 138।"
 )
 LEGAL_STT_PROMPT_EN = (
     "Bangladesh law, Contract Act 1872, Bangladesh Labour Act 2006, "
@@ -282,16 +281,22 @@ def _resolve_stt_provider_order(norm_lang: Optional[str]) -> tuple[str, ...]:
     return ("gemini", "groq")
 
 
+def _is_location_blocked_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "failed_precondition" in msg or "location is not supported" in msg
+
+
 async def _transcribe_with_groq(
     audio_bytes: bytes,
     safe_filename: str,
     language: Optional[str],
+    model_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     groq_key = _resolve_setting("GROQ_API_KEY")
     if not groq_key or AsyncGroq is None:
         raise RuntimeError("Groq STT client unavailable.")
 
-    stt_model = _resolve_setting("GROQ_STT_MODEL") or "whisper-large-v3-turbo"
+    stt_model = model_override or _resolve_setting("GROQ_STT_MODEL") or "whisper-large-v3"
     kwargs: Dict[str, Any] = {
         "model": stt_model,
         "file": (safe_filename, audio_bytes),
@@ -303,7 +308,17 @@ async def _transcribe_with_groq(
         kwargs["language"] = language
 
     async with AsyncGroq(api_key=groq_key, timeout=30.0, max_retries=1) as client:
-        resp = await client.audio.transcriptions.create(**kwargs)
+        try:
+            resp = await client.audio.transcriptions.create(**kwargs)
+        except Exception as exc:
+            # Safety fallback to turbo if whisper-large-v3 is temporarily unavailable
+            if stt_model == "whisper-large-v3" and "model" in str(exc).lower():
+                logger.warning(f"[Voice STT] Groq {stt_model} unavailable, retrying turbo: {exc}")
+                stt_model = "whisper-large-v3-turbo"
+                kwargs["model"] = stt_model
+                resp = await client.audio.transcriptions.create(**kwargs)
+            else:
+                raise
 
     text = _clean_transcript_text(getattr(resp, "text", None))
     raw_lang = (getattr(resp, "language", None) or "").strip().lower()
@@ -365,6 +380,9 @@ async def _transcribe_with_gemini(
         except Exception as exc:
             last_exc = exc
             logger.warning(f"[Voice STT] Gemini model {model_name} failed: {exc}")
+            if _is_location_blocked_error(exc):
+                # Geo-fenced region applies to the whole Gemini Developer API; skip remaining tiers.
+                break
 
     raise RuntimeError(f"All Gemini STT models failed: {last_exc}")
 
@@ -423,6 +441,22 @@ async def transcribe_audio(
                     if candidate["text"] and not _DISALLOWED_GROQ_SCRIPT_RE.search(candidate["text"]):
                         fallback_groq_result = candidate
                     continue
+                # If Gemini isn't usable (missing/geo-blocked/already failed) and Auto mode
+                # misidentified Bangla as Hindi/Urdu/foreign script, force a 'bn' Whisper pass.
+                if suspicious_reason and norm_lang != "bn":
+                    logger.warning(
+                        f"[Voice STT] Groq auto-detect suspicious ({suspicious_reason}); forcing language='bn' retry."
+                    )
+                    bn_candidate = await _transcribe_with_groq(audio_bytes, safe_filename, "bn")
+                    bn_suspicious = _is_suspicious_groq_result(
+                        bn_candidate["text"],
+                        bn_candidate["raw_language"],
+                        "bn",
+                    )
+                    if bn_candidate["text"] and not _DISALLOWED_GROQ_SCRIPT_RE.search(bn_candidate["text"]):
+                        if not bn_suspicious or _BENGALI_CHAR_RE.search(bn_candidate["text"]):
+                            result = bn_candidate
+                            break
                 result = candidate
                 break
             except Exception as exc:

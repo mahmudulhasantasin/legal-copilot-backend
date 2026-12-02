@@ -49,109 +49,110 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """
     Handles startup and shutdown events.
-    Starts the background scheduler for HITL SLAs and payment expiries.
+    Runs DB schema verification and scheduler startup asynchronously after yield
+    so Uvicorn binds Render's dynamic $PORT immediately without blocking on DB locks.
     """
     logger.info("Starting ContractMind API...")
-    
-    # ✅ FIX: Render Port Binding & Event Loop Blocking Fix
-    # We run the scheduler in a background task after a 5-second delay.
-    # This allows Uvicorn to bind to Render's dynamic $PORT first.
-    async def start_cron_safely():
-        await asyncio.sleep(5) 
+
+    async def _run_startup_tasks():
+        await asyncio.sleep(1)
+        try:
+            from app.core.database import engine, Base, sync_postgres_enums
+
+            async with engine.begin() as conn:
+                if engine.dialect.name == "postgresql":
+                    await conn.execute(text("SET LOCAL lock_timeout = '3000ms';"))
+                await conn.run_sync(Base.metadata.create_all)
+
+                # Auto-migrate missing columns on existing PostgreSQL tables
+                migration_sqls = [
+                    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS suggested_follow_ups JSON;",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_session_key VARCHAR(120);",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS val_id VARCHAR(120);",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ix_payments_val_id ON payments (val_id) WHERE val_id IS NOT NULL;",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS bank_tran_id VARCHAR(120);",
+                    "CREATE INDEX IF NOT EXISTS ix_payments_bank_tran_id ON payments (bank_tran_id);",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS card_type VARCHAR(80);",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS card_issuer VARCHAR(120);",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS card_brand VARCHAR(60);",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS store_amount_bdt NUMERIC(10, 2);",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_status VARCHAR(40);",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_validated_at TIMESTAMPTZ;",
+                    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_raw_response JSON;",
+                    "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS payout_method VARCHAR(30) DEFAULT 'BKASH' NOT NULL;",
+                    "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS account_number VARCHAR(60);",
+                    "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120);",
+                    "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS branch_name VARCHAR(120);",
+                    "ALTER TABLE withdrawal_requests ALTER COLUMN bkash_number TYPE VARCHAR(60);",
+                    "ALTER TABLE lawyer_profiles ADD COLUMN IF NOT EXISTS auto_accept_offers BOOLEAN DEFAULT FALSE;",
+                    "ALTER TABLE lawyer_profiles ADD COLUMN IF NOT EXISTS max_concurrent_tasks INTEGER DEFAULT 5;",
+                    "ALTER TABLE enterprises ADD COLUMN IF NOT EXISTS pending_admin_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS enterprise_id INTEGER REFERENCES enterprises(id) ON DELETE SET NULL;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS company_role VARCHAR(50);",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS member_approval_status VARCHAR(50);",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS member_credit_quota INTEGER;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS member_credit_used INTEGER;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_failed_attempts INTEGER DEFAULT 0 NOT NULL;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_locked_until TIMESTAMPTZ;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER DEFAULT 1 NOT NULL;",
+                    # ── Docs Module tables ──
+                    "CREATE TABLE IF NOT EXISTS docs_config (id INTEGER PRIMARY KEY DEFAULT 1, visibility VARCHAR(20) DEFAULT 'SCHEDULED' NOT NULL, schedule_start TIMESTAMPTZ, schedule_end TIMESTAMPTZ, pitch_deck JSON, tech_docs JSON, changelog JSON, roadmap JSON, custom_sections JSON, updated_at TIMESTAMPTZ DEFAULT NOW(), updated_by VARCHAR(120));",
+                    "CREATE TABLE IF NOT EXISTS docs_team_members (id SERIAL PRIMARY KEY, full_name VARCHAR(120) NOT NULL, role VARCHAR(150) NOT NULL, email VARCHAR(200), image_url TEXT, bio TEXT, linkedin_url TEXT, github_url TEXT, display_order INTEGER DEFAULT 0, is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW());",
+                    "INSERT INTO docs_config (id, visibility, schedule_start, schedule_end) SELECT 1, 'ON', '2027-06-10T00:00:00+06:00', '2027-06-14T23:59:59+06:00' WHERE NOT EXISTS (SELECT 1 FROM docs_config WHERE id = 1);",
+                    # One-time flip: pre-existing rows seeded with the old placeholder
+                    # schedule become public. Deliberate admin changes (OFF/custom
+                    # window) are respected — only the untouched placeholder matches.
+                    "UPDATE docs_config SET visibility='ON' WHERE id=1 AND visibility='SCHEDULED' AND schedule_start='2027-06-10T00:00:00+06:00' AND schedule_end='2027-06-14T23:59:59+06:00';",
+                    # Draft & versioning columns (idempotent)
+                    "ALTER TABLE docs_config ADD COLUMN IF NOT EXISTS draft JSON;",
+                    "ALTER TABLE docs_config ADD COLUMN IF NOT EXISTS content_versions JSON;",
+
+                    "UPDATE users SET member_approval_status = 'APPROVED', company_role = 'ADMIN' WHERE role = 'ENTERPRISE_ADMIN' AND (member_approval_status IS NULL OR member_approval_status != 'APPROVED' OR company_role IS NULL OR company_role != 'ADMIN');",
+                    "INSERT INTO credit_packages (name, tier, description, price_bdt, base_credits, bonus_credits, applies_to, is_active, display_order, badge_text, created_at) SELECT 'Enterprise Growth', 'ENTERPRISE', 'For growing legal teams (up to 5 members).', 5000.00, 5000, 500, 'ENTERPRISE', TRUE, 4, 'Team Choice', NOW() WHERE NOT EXISTS (SELECT 1 FROM credit_packages WHERE name = 'Enterprise Growth');",
+                    "INSERT INTO credit_packages (name, tier, description, price_bdt, base_credits, bonus_credits, applies_to, is_active, display_order, badge_text, created_at) SELECT 'Enterprise Scale', 'ENTERPRISE', 'For corporate legal teams (5-10 members).', 10000.00, 8000, 3500, 'ENTERPRISE', TRUE, 5, 'Most Popular', NOW() WHERE NOT EXISTS (SELECT 1 FROM credit_packages WHERE name = 'Enterprise Scale' OR name = 'Enterprise Pack');",
+                    "UPDATE credit_packages SET name = 'Enterprise Scale', description = 'For corporate legal teams (5-10 members).', price_bdt = 10000.00, base_credits = 8000, bonus_credits = 3500, badge_text = 'Most Popular' WHERE name = 'Enterprise Pack';",
+                    # ── Contract Memo structured persistence columns (idempotent) ──
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS domain VARCHAR(80);",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS domain_name VARCHAR(200);",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS audited_for VARCHAR(30) DEFAULT 'CLIENT';",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS party_a VARCHAR(255);",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS party_b VARCHAR(255);",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS missing_provisions JSON DEFAULT '[]';",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS stamp_duty_advisory TEXT;",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS deal_metadata JSON DEFAULT '{}';",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS executive_decision JSON DEFAULT '{}';",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS risk_factors JSON DEFAULT '[]';",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS audit_metadata JSON DEFAULT '{}';",
+                    "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS pii_redactions_count INTEGER DEFAULT 0;",
+                    # ── System Config table (Instant Judge Mode) ──
+                    "CREATE TABLE IF NOT EXISTS system_configs (id INTEGER PRIMARY KEY DEFAULT 1, instant_judge_mode BOOLEAN DEFAULT FALSE NOT NULL, fixed_judge_lawyer_id INTEGER REFERENCES lawyer_profiles(id) ON DELETE SET NULL, updated_at TIMESTAMPTZ DEFAULT NOW(), updated_by VARCHAR(120));",
+                    "INSERT INTO system_configs (id, instant_judge_mode) SELECT 1, FALSE WHERE NOT EXISTS (SELECT 1 FROM system_configs WHERE id = 1);",
+                ]
+                for sql in migration_sqls:
+                    try:
+                        async with conn.begin_nested():
+                            await conn.execute(text(sql))
+                    except Exception as sql_err:
+                        logger.warning(f"Migration note ({sql}): {sql_err}")
+
+            await sync_postgres_enums(engine, log=logger)
+            logger.info("✅ Database tables and columns verified/migrated.")
+        except Exception as db_err:
+            logger.warning(f"Database schema auto-sync note: {db_err}")
+
         try:
             start_scheduler()
             logger.info("✅ Background Cron Scheduler started successfully.")
         except Exception as e:
             logger.error(f"❌ Failed to start scheduler: {e}")
 
-    # Ensure new tables and newly added columns are migrated
-    try:
-        from app.core.database import engine, Base, sync_postgres_enums
+    startup_task = asyncio.create_task(_run_startup_tasks())
 
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+    yield  # Application is running — $PORT is bound immediately
 
-            # Auto-migrate missing columns on existing PostgreSQL tables
-            migration_sqls = [
-                "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS suggested_follow_ups JSON;",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_session_key VARCHAR(120);",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS val_id VARCHAR(120);",
-                "CREATE UNIQUE INDEX IF NOT EXISTS ix_payments_val_id ON payments (val_id) WHERE val_id IS NOT NULL;",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS bank_tran_id VARCHAR(120);",
-                "CREATE INDEX IF NOT EXISTS ix_payments_bank_tran_id ON payments (bank_tran_id);",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS card_type VARCHAR(80);",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS card_issuer VARCHAR(120);",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS card_brand VARCHAR(60);",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS store_amount_bdt NUMERIC(10, 2);",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_status VARCHAR(40);",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_validated_at TIMESTAMPTZ;",
-                "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_raw_response JSON;",
-                "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS payout_method VARCHAR(30) DEFAULT 'BKASH' NOT NULL;",
-                "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS account_number VARCHAR(60);",
-                "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120);",
-                "ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS branch_name VARCHAR(120);",
-                "ALTER TABLE withdrawal_requests ALTER COLUMN bkash_number TYPE VARCHAR(60);",
-                "ALTER TABLE lawyer_profiles ADD COLUMN IF NOT EXISTS auto_accept_offers BOOLEAN DEFAULT FALSE;",
-                "ALTER TABLE lawyer_profiles ADD COLUMN IF NOT EXISTS max_concurrent_tasks INTEGER DEFAULT 5;",
-                "ALTER TABLE enterprises ADD COLUMN IF NOT EXISTS pending_admin_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS enterprise_id INTEGER REFERENCES enterprises(id) ON DELETE SET NULL;",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS company_role VARCHAR(50);",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS member_approval_status VARCHAR(50);",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS member_credit_quota INTEGER;",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS member_credit_used INTEGER;",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_failed_attempts INTEGER DEFAULT 0 NOT NULL;",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_locked_until TIMESTAMPTZ;",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER DEFAULT 1 NOT NULL;",
-                # ── Docs Module tables ──
-                "CREATE TABLE IF NOT EXISTS docs_config (id INTEGER PRIMARY KEY DEFAULT 1, visibility VARCHAR(20) DEFAULT 'SCHEDULED' NOT NULL, schedule_start TIMESTAMPTZ, schedule_end TIMESTAMPTZ, pitch_deck JSON, tech_docs JSON, changelog JSON, roadmap JSON, custom_sections JSON, updated_at TIMESTAMPTZ DEFAULT NOW(), updated_by VARCHAR(120));",
-                "CREATE TABLE IF NOT EXISTS docs_team_members (id SERIAL PRIMARY KEY, full_name VARCHAR(120) NOT NULL, role VARCHAR(150) NOT NULL, email VARCHAR(200), image_url TEXT, bio TEXT, linkedin_url TEXT, github_url TEXT, display_order INTEGER DEFAULT 0, is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW());",
-                "INSERT INTO docs_config (id, visibility, schedule_start, schedule_end) SELECT 1, 'ON', '2027-06-10T00:00:00+06:00', '2027-06-14T23:59:59+06:00' WHERE NOT EXISTS (SELECT 1 FROM docs_config WHERE id = 1);",
-                # One-time flip: pre-existing rows seeded with the old placeholder
-                # schedule become public. Deliberate admin changes (OFF/custom
-                # window) are respected — only the untouched placeholder matches.
-                "UPDATE docs_config SET visibility='ON' WHERE id=1 AND visibility='SCHEDULED' AND schedule_start='2027-06-10T00:00:00+06:00' AND schedule_end='2027-06-14T23:59:59+06:00';",
-                # Draft & versioning columns (idempotent)
-                "ALTER TABLE docs_config ADD COLUMN IF NOT EXISTS draft JSON;",
-                "ALTER TABLE docs_config ADD COLUMN IF NOT EXISTS content_versions JSON;",
-
-                "UPDATE users SET member_approval_status = 'APPROVED', company_role = 'ADMIN' WHERE role = 'ENTERPRISE_ADMIN' AND (member_approval_status IS NULL OR member_approval_status != 'APPROVED' OR company_role IS NULL OR company_role != 'ADMIN');",
-                "INSERT INTO credit_packages (name, tier, description, price_bdt, base_credits, bonus_credits, applies_to, is_active, display_order, badge_text, created_at) SELECT 'Enterprise Growth', 'ENTERPRISE', 'For growing legal teams (up to 5 members).', 5000.00, 5000, 500, 'ENTERPRISE', TRUE, 4, 'Team Choice', NOW() WHERE NOT EXISTS (SELECT 1 FROM credit_packages WHERE name = 'Enterprise Growth');",
-                "INSERT INTO credit_packages (name, tier, description, price_bdt, base_credits, bonus_credits, applies_to, is_active, display_order, badge_text, created_at) SELECT 'Enterprise Scale', 'ENTERPRISE', 'For corporate legal teams (5-10 members).', 10000.00, 8000, 3500, 'ENTERPRISE', TRUE, 5, 'Most Popular', NOW() WHERE NOT EXISTS (SELECT 1 FROM credit_packages WHERE name = 'Enterprise Scale' OR name = 'Enterprise Pack');",
-                "UPDATE credit_packages SET name = 'Enterprise Scale', description = 'For corporate legal teams (5-10 members).', price_bdt = 10000.00, base_credits = 8000, bonus_credits = 3500, badge_text = 'Most Popular' WHERE name = 'Enterprise Pack';",
-                # ── Contract Memo structured persistence columns (idempotent) ──
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS domain VARCHAR(80);",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS domain_name VARCHAR(200);",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS audited_for VARCHAR(30) DEFAULT 'CLIENT';",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS party_a VARCHAR(255);",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS party_b VARCHAR(255);",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS missing_provisions JSON DEFAULT '[]';",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS stamp_duty_advisory TEXT;",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS deal_metadata JSON DEFAULT '{}';",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS executive_decision JSON DEFAULT '{}';",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS risk_factors JSON DEFAULT '[]';",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS audit_metadata JSON DEFAULT '{}';",
-                "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS pii_redactions_count INTEGER DEFAULT 0;",
-                # ── System Config table (Instant Judge Mode) ──
-                "CREATE TABLE IF NOT EXISTS system_configs (id INTEGER PRIMARY KEY DEFAULT 1, instant_judge_mode BOOLEAN DEFAULT FALSE NOT NULL, fixed_judge_lawyer_id INTEGER REFERENCES lawyer_profiles(id) ON DELETE SET NULL, updated_at TIMESTAMPTZ DEFAULT NOW(), updated_by VARCHAR(120));",
-                "INSERT INTO system_configs (id, instant_judge_mode) SELECT 1, FALSE WHERE NOT EXISTS (SELECT 1 FROM system_configs WHERE id = 1);",
-            ]
-            for sql in migration_sqls:
-                try:
-                    async with conn.begin_nested():
-                        await conn.execute(text(sql))
-                except Exception as sql_err:
-                    logger.warning(f"Migration note ({sql}): {sql_err}")
-
-        await sync_postgres_enums(engine, log=logger)
-        logger.info("✅ Database tables and columns verified/migrated.")
-    except Exception as db_err:
-        logger.warning(f"Database schema auto-sync note: {db_err}")
-
-    asyncio.create_task(start_cron_safely())
-    
-    yield  # Application is running
-    
     logger.info("Shutting down ContractMind API...")
+    if not startup_task.done():
+        startup_task.cancel()
     try:
         shutdown_scheduler()
         logger.info("🛑 Background Cron Scheduler stopped.")

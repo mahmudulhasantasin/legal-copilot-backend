@@ -1,6 +1,9 @@
 
 FROM python:3.11-slim
 
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
 # কার্যকরী ডিরেক্টরি সেট করা
 WORKDIR /app
 

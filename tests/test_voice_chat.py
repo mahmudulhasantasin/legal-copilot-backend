@@ -378,3 +378,52 @@ async def test_chat_voice_endpoints_enforce_size_and_return_responses(monkeypatc
     assert tts_resp.media_type == "audio/mpeg"
     assert tts_resp.body == b"FAKE_MP3"
     assert tts_resp.headers["X-TTS-Voice"] == "en-US-AriaNeural"
+
+
+@pytest.mark.asyncio
+async def test_gemini_location_block_fast_skips_and_groq_retries_bn(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "STT_PROVIDER", "auto")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_STT_MODEL", "whisper-large-v3")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    mock_gen = AsyncMock(
+        side_effect=RuntimeError("400 FAILED_PRECONDITION: User location is not supported for the API use.")
+    )
+    mock_gemini_client = MagicMock()
+    mock_gemini_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_gemini_client)),
+    )
+
+    # First Groq auto call misdetects Hindi; second forced language='bn' call succeeds in Bengali
+    mock_groq_create = AsyncMock(
+        side_effect=[
+            SimpleNamespace(text="हमारी कंपनी ने नोटिस के बिना निकाल दिया", language="hindi"),
+            SimpleNamespace(text="আমার কোম্পানি নোটিশ ছাড়া চাকরি থেকে বের করে দিয়েছে", language="bn"),
+        ]
+    )
+    mock_groq_client = MagicMock()
+    mock_groq_client.__aenter__ = AsyncMock(return_value=mock_groq_client)
+    mock_groq_client.__aexit__ = AsyncMock(return_value=None)
+    mock_groq_client.audio.transcriptions.create = mock_groq_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_groq_client))
+
+    res = await voice_svc.transcribe_audio(
+        b"OggS" + b"\x00" * 256,
+        filename="query.webm",
+        content_type="audio/webm",
+        language="auto",
+    )
+    # Geo-block stops Gemini waterfall on the very first call (not 3 wasted calls)
+    assert mock_gen.await_count == 1
+    assert mock_groq_create.await_count == 2
+    assert mock_groq_create.await_args_list[1].kwargs["language"] == "bn"
+    assert mock_groq_create.await_args_list[1].kwargs["model"] == "whisper-large-v3"
+    assert res["provider"] == "groq"
+    assert res["model"] == "whisper-large-v3"
+    assert res["language"] == "bn"
+    assert "কোম্পানি" in res["text"]
+

@@ -52,7 +52,7 @@ class Settings(BaseSettings):
 
     # Voice Mode (Gemini Multimodal + Groq Whisper STT, Microsoft Edge TTS)
     STT_PROVIDER: str = os.getenv("STT_PROVIDER", "auto")
-    GROQ_STT_MODEL: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
+    GROQ_STT_MODEL: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3")
     TTS_DEFAULT_VOICE_BN: str = os.getenv("TTS_DEFAULT_VOICE_BN", "bn-BD-NabanitaNeural")
     TTS_DEFAULT_VOICE_EN: str = os.getenv("TTS_DEFAULT_VOICE_EN", "en-US-AriaNeural")
 
