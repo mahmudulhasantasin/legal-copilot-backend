@@ -15,7 +15,7 @@ from supabase import create_client, Client
 
 from app.config import settings
 from app.core.database import get_db
-from app.core.uploads import read_upload_limited
+from app.core.uploads import read_upload_limited, validate_and_scan_upload
 from app.core.security import get_current_user, check_and_deduct_credits, refund_credits
 from app.core.pricing import get_audit_cost, get_service_cost, get_lawyer_verification_split
 from app.models.user import User, UserRole, CreditTxType
@@ -23,6 +23,7 @@ from app.models.lawyer import LawyerProfile           # ✅ NEW — for GET /{id
 from app.models.memo import Contract, ContractMemo, RiskLevel, HITLStatus
 from app.models.playbook import CompanyPlaybook
 from app.services.ingestion import extract_text_from_file, sanitize_pii
+from app.services.sandbox_parser import extract_text_sandboxed
 from app.agents.contract_graph import analyze_contract_risk_async
 from app.services.lawyer_assignment import generate_initial_offer
 from app.services.metrics import track_event, timed_event
@@ -331,32 +332,18 @@ async def upload_and_audit(
     current_user: User = Depends(get_current_user)
 ):
     allowed_types = [".pdf", ".docx", ".doc", ".png", ".jpg", ".jpeg", ".txt"]
-    ext = os.path.splitext(file.filename)[1].lower()
+    ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in allowed_types:
         raise HTTPException(400, f"Unsupported file format. Allowed: {', '.join(allowed_types)}")
 
     # File size validation before credit deduction. Chunked read with hard cap (SEC-DOS-01)
     MAX_FILE_SIZE_BYTES = settings.MAX_CONTRACT_UPLOAD_MB * 1024 * 1024  # 20 MB default
     file_bytes = await read_upload_limited(file, MAX_FILE_SIZE_BYTES)
-    if len(file_bytes) == 0:
-        raise HTTPException(400, "The uploaded file is empty.")
+    safe_content_type = await validate_and_scan_upload(file_bytes, ext)
 
-    cost = get_audit_cost(current_user.role)
-    deduction = await check_and_deduct_credits(
-        user=current_user,
-        db=db,
-        cost=cost,
-        tx_type=CreditTxType.CONTRACT_AUDIT,
-        description=f"AI Audit: {file.filename[:30]}",
-        commit=False
-    )
-
-    storage_path = await _upload_to_supabase(
-        file_bytes, file.filename, current_user.id, file.content_type
-    )
-
+    # Parse inside isolated subprocess before deducting credits or storing untrusted bytes
     try:
-        raw_text = await extract_text_from_file(file.filename, file_bytes, include_page_markers=True)
+        raw_text = await extract_text_sandboxed(file.filename or f"upload{ext}", file_bytes, include_page_markers=True)
     except ValueError as ve:
         raise HTTPException(400, str(ve))
     except Exception as e:
@@ -365,6 +352,20 @@ async def upload_and_audit(
 
     if not raw_text.strip():
         raise HTTPException(400, "The uploaded document contains no readable text.")
+
+    cost = get_audit_cost(current_user.role)
+    deduction = await check_and_deduct_credits(
+        user=current_user,
+        db=db,
+        cost=cost,
+        tx_type=CreditTxType.CONTRACT_AUDIT,
+        description=f"AI Audit: {(file.filename or 'contract')[:30]}",
+        commit=False
+    )
+
+    storage_path = await _upload_to_supabase(
+        file_bytes, file.filename or f"contract{ext}", current_user.id, safe_content_type
+    )
 
     # ✅ Sovereign PII Sanitizer: scrub sensitive personal, financial & entity data before AI analysis
     sanitized_text, pii_stats = sanitize_pii(raw_text)
@@ -507,7 +508,7 @@ async def upload_and_audit(
         original_filename=file.filename,
         file_path=storage_path,
         file_size_mb=round(len(file_bytes) / (1024 * 1024), 2),
-        file_mime_type=file.content_type,
+        file_mime_type=safe_content_type,
         # ✅ Only auto-share to company vault for enterprise users
         is_workspace_shared=bool(
             current_user.is_enterprise_user and current_user.enterprise_id

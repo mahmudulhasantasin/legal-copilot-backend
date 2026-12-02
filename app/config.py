@@ -37,9 +37,18 @@ class Settings(BaseSettings):
 
     # ✅ SEC-DOS-01: upload size caps (MB)
     MAX_CONTRACT_UPLOAD_MB: int = int(os.getenv("MAX_CONTRACT_UPLOAD_MB", "20"))
+    MAX_PLAYBOOK_UPLOAD_MB: int = int(os.getenv("MAX_PLAYBOOK_UPLOAD_MB", "10"))
     MAX_PROOF_UPLOAD_MB: int = int(os.getenv("MAX_PROOF_UPLOAD_MB", "10"))
     MAX_AVATAR_UPLOAD_MB: int = int(os.getenv("MAX_AVATAR_UPLOAD_MB", "5"))
     MAX_VOICE_UPLOAD_MB: int = int(os.getenv("MAX_VOICE_UPLOAD_MB", "10"))
+
+    # ✅ SEC-UPLOAD-01: Antivirus (ClamAV clamd) & isolated subprocess parsing
+    CLAMAV_ENABLED: bool = os.getenv("CLAMAV_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    CLAMAV_HOST: str = os.getenv("CLAMAV_HOST", "127.0.0.1")
+    CLAMAV_PORT: int = int(os.getenv("CLAMAV_PORT", "3310"))
+    CLAMAV_REQUIRED: bool = os.getenv("CLAMAV_REQUIRED", "false").strip().lower() in ("1", "true", "yes", "on")
+    SANDBOX_PARSER_ENABLED: bool = os.getenv("SANDBOX_PARSER_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    SANDBOX_PARSER_TIMEOUT_S: int = int(os.getenv("SANDBOX_PARSER_TIMEOUT_S", "90"))
 
     # Voice Mode (Gemini Multimodal + Groq Whisper STT, Microsoft Edge TTS)
     STT_PROVIDER: str = os.getenv("STT_PROVIDER", "auto")

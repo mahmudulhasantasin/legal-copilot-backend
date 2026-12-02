@@ -288,3 +288,139 @@ def test_rate_limiter_stale_key_eviction():
     check_rate_limit("fresh_active_key", max_requests=10, window_seconds=60)
     assert len(_WINDOWS) <= 1000
 
+
+# ── SEC-UPLOAD-01: upload safety, ClamAV INSTREAM, sandbox parser & endpoints ─
+
+def test_webp_and_txt_magic_byte_hardening():
+    assert verify_magic_bytes(b"RIFF\x00\x00\x00\x00WEBPdata", ".webp")
+    assert not verify_magic_bytes(b"RIFF\x00\x00\x00\x00WAVEfmt ", ".webp")
+    assert not verify_magic_bytes(b"hello\x00binary", ".txt")
+
+
+def test_docx_macro_and_zip_bomb_rejected():
+    import zipfile
+    from app.core.uploads import inspect_upload_safety
+
+    # Macro-enabled DOCX containing vbaProject.bin
+    macro_buf = io.BytesIO()
+    with zipfile.ZipFile(macro_buf, "w") as zf:
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr("word/vbaProject.bin", b"MZ-macro")
+    with pytest.raises(HTTPException) as exc:
+        inspect_upload_safety(macro_buf.getvalue(), ".docx")
+    assert exc.value.status_code == 400
+    assert "Macros" in exc.value.detail
+
+    # Zip bomb (> 100x compression ratio)
+    bomb_buf = io.BytesIO()
+    with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", "A" * (2 * 1024 * 1024))
+    with pytest.raises(HTTPException) as exc:
+        inspect_upload_safety(bomb_buf.getvalue(), ".docx")
+    assert exc.value.status_code == 400
+
+
+def test_pdf_active_content_rejected():
+    from app.core.uploads import inspect_upload_safety
+
+    evil_pdf = b"%PDF-1.7\n1 0 obj << /Type /Action /S /JavaScript /JS (app.alert(1)) >> endobj"
+    with pytest.raises(HTTPException) as exc:
+        inspect_upload_safety(evil_pdf, ".pdf")
+    assert exc.value.status_code == 400
+
+    # Harmless contract text mentioning "JavaScript" without PDF /JavaScript key must pass
+    clean_pdf = b"%PDF-1.7\n(This agreement covers JavaScript software development.)"
+    inspect_upload_safety(clean_pdf, ".pdf")
+
+
+async def test_clamav_instream_detects_malware_and_allows_clean(monkeypatch):
+    import asyncio
+    from app.core.uploads import scan_bytes_with_clamav
+
+    async def _start_mock_clamd(reply: bytes):
+        async def _handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            cmd = await reader.readuntil(b"\x00")
+            assert cmd == b"zINSTREAM\0"
+            while True:
+                hdr = await reader.readexactly(4)
+                size = int.from_bytes(hdr, "big")
+                if size == 0:
+                    break
+                await reader.readexactly(size)
+            writer.write(reply)
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(_handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        return server, port
+
+    server, port = await _start_mock_clamd(b"stream: Eicar-Signature FOUND\0")
+    try:
+        monkeypatch.setattr(settings, "CLAMAV_ENABLED", True)
+        monkeypatch.setattr(settings, "CLAMAV_HOST", "127.0.0.1")
+        monkeypatch.setattr(settings, "CLAMAV_PORT", port)
+        with pytest.raises(HTTPException) as exc:
+            await scan_bytes_with_clamav(b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR")
+        assert exc.value.status_code == 400
+        assert "malware" in exc.value.detail.lower()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    server_ok, port_ok = await _start_mock_clamd(b"stream: OK\0")
+    try:
+        monkeypatch.setattr(settings, "CLAMAV_PORT", port_ok)
+        await scan_bytes_with_clamav(b"clean contract bytes")
+    finally:
+        server_ok.close()
+        await server_ok.wait_closed()
+
+
+async def test_sandbox_parser_extracts_txt_with_stripped_env(monkeypatch):
+    from app.services.sandbox_parser import extract_text_sandboxed, _build_stripped_env
+
+    monkeypatch.setenv("SECRET_KEY", "super-secret-must-not-leak")
+    monkeypatch.setenv("DATABASE_URL", "postgres://secret")
+    stripped = _build_stripped_env()
+    assert "SECRET_KEY" not in stripped
+    assert "DATABASE_URL" not in stripped
+
+    monkeypatch.setattr(settings, "SANDBOX_PARSER_ENABLED", True)
+    extracted = await extract_text_sandboxed("contract.txt", b"Clause 1: Payment within 15 days.")
+    assert "Clause 1: Payment within 15 days." in extracted
+
+
+async def test_contract_upload_rejects_spoofed_pdf_before_storage(async_db, monkeypatch):
+    from app.api.contract import upload_and_audit
+
+    called_storage = False
+
+    async def _fail_if_called(*args, **kwargs):
+        nonlocal called_storage
+        called_storage = True
+        raise AssertionError("Storage must not be called for spoofed file")
+
+    monkeypatch.setattr("app.api.contract._upload_to_supabase", _fail_if_called)
+
+    user = _make_user(email="contract-spoof@example.com", credit_balance=500)
+    fake = UploadFile(filename="malicious.pdf", file=io.BytesIO(b"MZ\x90\x00 fake exe"))
+    with pytest.raises(HTTPException) as exc:
+        await upload_and_audit(file=fake, db=async_db, current_user=user)
+    assert exc.value.status_code == 400
+    assert not called_storage
+
+
+async def test_playbook_upload_enforces_extension_and_size(async_db):
+    from app.api.company import upload_company_playbook
+    from app.models.playbook import Enterprise
+
+    ent = Enterprise(id=1, name="Test Corp", referral_code="TEST-1234", credit_balance=100)
+    admin = _make_user(email="ent-admin@example.com", role=UserRole.ENTERPRISE_ADMIN)
+    bad = UploadFile(filename="payload.exe", file=io.BytesIO(b"MZ\x90\x00"))
+    with pytest.raises(HTTPException) as exc:
+        await upload_company_playbook(title="Policy", file=bad, ent=ent, admin=admin, db=async_db)
+    assert exc.value.status_code == 400
+    assert "Unsupported playbook format" in exc.value.detail
+
+

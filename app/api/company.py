@@ -1,4 +1,5 @@
 import logging
+import os
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict
 
@@ -7,7 +8,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func, and_, or_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.database import get_db
+from app.core.uploads import read_upload_limited, validate_and_scan_upload
 from app.core.security import get_current_user, require_roles
 from app.models.user import (
     User, UserRole, CompanyRole, MemberApprovalStatus,
@@ -17,6 +20,7 @@ from app.models.playbook import Enterprise, EnterpriseStatus, CompanyPlaybook
 from app.models.memo import Contract, ContractMemo
 from app.models.audit import AuditLog, AuditAction, AuditSeverity
 from app.services.playbook_parser import extract_text_from_file, parse_playbook_to_rules
+from app.services.sandbox_parser import extract_text_sandboxed
 from app.services.email_service import send_member_approved_email, send_member_rejected_email
 
 logger = logging.getLogger(__name__)
@@ -684,8 +688,22 @@ async def upload_company_playbook(
     db: AsyncSession = Depends(get_db),
 ):
     """Uploads policy doc, parses into rules via LLM."""
-    file_bytes = await file.read()
-    raw_text = await extract_text_from_file(file.filename, file_bytes)
+    allowed_types = [".pdf", ".docx", ".doc", ".txt", ".md"]
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in allowed_types:
+        raise HTTPException(400, f"Unsupported playbook format. Allowed: {', '.join(allowed_types)}")
+
+    max_bytes = settings.MAX_PLAYBOOK_UPLOAD_MB * 1024 * 1024
+    file_bytes = await read_upload_limited(file, max_bytes)
+    await validate_and_scan_upload(file_bytes, ext)
+
+    try:
+        raw_text = await extract_text_sandboxed(file.filename or f"playbook{ext}", file_bytes)
+    except ValueError as ve:
+        raise HTTPException(400, str(ve))
+    except Exception as exc:
+        logger.error(f"[Playbook] Extraction failed: {exc}")
+        raise HTTPException(400, "Failed to extract text from the document.")
 
     if not raw_text.strip():
         raise HTTPException(400, "Failed to extract text from the document.")

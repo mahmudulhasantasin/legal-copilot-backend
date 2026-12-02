@@ -14,7 +14,7 @@ from supabase import create_client # ✅ NEW
 from app.config import settings # ✅ NEW
 from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
-from app.core.uploads import read_upload_limited, verify_magic_bytes
+from app.core.uploads import read_upload_limited, validate_and_scan_upload
 from app.core.tier_limits import CONTRACT_REVIEW_LIMITS
 from app.models.user import (
     User, UserRole, CreditTxType, CreditTransaction,
@@ -313,12 +313,14 @@ async def upload_lawyer_proof(
     if ext not in ALLOWED_PROOF_TYPES:
         raise HTTPException(400, f"Unsupported proof format. Allowed: {', '.join(ALLOWED_PROOF_TYPES)}")
 
-    # SEC-DOS-01: chunked read with hard cap
+    # SEC-DOS-01 + SEC-INJ-01 + SEC-UPLOAD-01: chunked read, magic bytes, safety & AV scan
     file_bytes = await read_upload_limited(file, settings.MAX_PROOF_UPLOAD_MB * 1024 * 1024)
-    if len(file_bytes) == 0:
-        raise HTTPException(400, "The uploaded proof file is empty.")
-    if not verify_magic_bytes(file_bytes, ext):
-        raise HTTPException(400, "File content does not match its extension. Upload rejected.")
+    safe_content_type = await validate_and_scan_upload(
+        file_bytes,
+        ext,
+        empty_detail="The uploaded proof file is empty.",
+        mismatch_detail="File content does not match its extension. Upload rejected.",
+    )
     
     # Save as: proof/lawyer_{id}_{uuid}.ext
     safe_name = f"proof/lawyer_{lawyer.id}_{uuid.uuid4().hex[:8]}{ext}"
@@ -328,7 +330,7 @@ async def upload_lawyer_proof(
         supabase.storage.from_(BUCKET_NAME).upload(
             path=safe_name,
             file=file_bytes,
-            file_options={"content-type": file.content_type}
+            file_options={"content-type": safe_content_type}
         )
         return {"status": "success", "file_path": safe_name}
     except Exception as e:
