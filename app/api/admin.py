@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import logging
@@ -1812,12 +1813,15 @@ async def admin_system_health(
         db_ok = False
         db_error = str(exc)
 
-    # 2. Qdrant check (best-effort)
+    # 2. Qdrant check (QdrantClient is synchronous — run off the event loop)
     qdrant_ok = bool(getattr(settings, "QDRANT_URL", ""))
     qdrant_error = None
     if vector_manager and getattr(vector_manager, "client", None):
         try:
-            collections = await vector_manager.client.get_collections()
+            collections = await asyncio.wait_for(
+                asyncio.to_thread(vector_manager.client.get_collections),
+                timeout=5.0,
+            )
             qdrant_ok = collections is not None
         except Exception as exc:
             qdrant_ok = False
