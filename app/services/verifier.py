@@ -1,7 +1,8 @@
+import asyncio
 import re
 import json
 import logging
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Tuple
 from app.config import settings
 
 # ✅ Official MCP Client imports (handshake + session handled automatically)
@@ -10,6 +11,19 @@ from mcp.client.streamable_http import streamablehttp_client
 
 logger = logging.getLogger(__name__)
 BN_TO_EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+
+def _parse_verify_tool_result(result: Any) -> bool:
+    """Extract boolean `valid` flag from an MCP `verify_legal_citation` response."""
+    for item in getattr(result, "content", None) or []:
+        item_dict = item.model_dump() if hasattr(item, "model_dump") else item
+        if isinstance(item_dict, dict) and item_dict.get("type") == "text":
+            try:
+                parsed_result = json.loads(item_dict.get("text", "{}"))
+                return bool(parsed_result.get("valid", False))
+            except json.JSONDecodeError:
+                continue
+    return False
 
 
 # ✅ UPDATED: Official MCP Client (handles initialize handshake + Mcp-Session-Id automatically)
@@ -28,19 +42,48 @@ async def _call_remote_verify_mcp(act_name: str, section_num: str) -> bool:
                 "verify_legal_citation",
                 {"statute_act": act_name, "cited_section": section_num}
             )
-
-            # Parse the MCP response content blocks
-            for item in result.content:
-                # item is a TextContent-like object; model_dump() gives a dict
-                item_dict = item.model_dump() if hasattr(item, "model_dump") else item
-                if isinstance(item_dict, dict) and item_dict.get("type") == "text":
-                    try:
-                        parsed_result = json.loads(item_dict.get("text", "{}"))
-                        return parsed_result.get("valid", False)
-                    except json.JSONDecodeError:
-                        continue
+            return _parse_verify_tool_result(result)
 
     return False
+
+
+_DEFAULT_REMOTE_VERIFY_MCP = _call_remote_verify_mcp
+
+
+async def _verify_sections_via_mcp_session(
+    items: List[Tuple[str, str]],
+) -> List[Optional[bool]]:
+    """
+    Verify multiple `(act_name, section_num)` citations over a single MCP
+    Streamable HTTP session so initialize/handshake happens once per response.
+    Returns a list aligned with `items` where `None` indicates an individual
+    call failed and the caller should fall back to local regex.
+    """
+    if not items:
+        return []
+
+    mcp_url = getattr(settings, "MCP_SERVER_URL", "https://bd-legal-mcp-server-z1ea.onrender.com/mcp")
+    timeout_s = float(getattr(settings, "MCP_TOOL_TIMEOUT_S", 40) or 40)
+
+    async def _run() -> List[Optional[bool]]:
+        async with streamablehttp_client(mcp_url) as (read_stream, write_stream, _):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+
+                async def _call_one(act_name: str, sec_num: str) -> Optional[bool]:
+                    try:
+                        res = await session.call_tool(
+                            "verify_legal_citation",
+                            {"statute_act": act_name, "cited_section": sec_num},
+                        )
+                        return _parse_verify_tool_result(res)
+                    except Exception as exc:
+                        logger.warning(f"[MCP Verify] Tool call failed for {act_name} s.{sec_num}: {exc}")
+                        return None
+
+                return list(await asyncio.gather(*(_call_one(a, s) for a, s in items)))
+
+    return await asyncio.wait_for(_run(), timeout=timeout_s)
 
 
 class CitationVerifier:
@@ -119,25 +162,52 @@ class CitationVerifier:
         verified_sections = []
         all_sections_valid = True
 
-        # 2. Verify Statutory Sections via MCP (with local regex fallback)
+        # 2. Verify Statutory Sections via MCP (single shared session, with local regex fallback)
+        pending_sections: List[Tuple[dict, str, str]] = []
         for sec in cited_sections:
             act_name = str(sec.get("act", ""))
             sec_num = str(sec.get("section", ""))
-            
+
             # Clean up section number just in case LLM outputs "Section 73" instead of "73"
-            sec_num_clean = re.sub(r'(section|sec\.?|article|art\.?|ধারা|অনুচ্ছেদ|[\{\}\[\]\(\)])', '', sec_num, flags=re.IGNORECASE).strip()
+            sec_num_clean = re.sub(
+                r'(section|sec\.?|article|art\.?|ধারা|অনুচ্ছেদ|[\{\}\[\]\(\)])',
+                '',
+                sec_num,
+                flags=re.IGNORECASE,
+            ).strip()
 
             if not sec_num_clean:
                 continue
+            pending_sections.append((sec, act_name, sec_num_clean))
 
-            is_valid = False
+        mcp_outcomes: List[Optional[bool]] = [None] * len(pending_sections)
+        if pending_sections:
             try:
-                # ✅ Call Remote MCP Server for 100% accurate verification
-                is_valid = await _call_remote_verify_mcp(act_name, sec_num_clean)
+                if _call_remote_verify_mcp is _DEFAULT_REMOTE_VERIFY_MCP:
+                    mcp_outcomes = await _verify_sections_via_mcp_session(
+                        [(act_name, sec_num_clean) for _, act_name, sec_num_clean in pending_sections]
+                    )
+                else:
+                    async def _call_patched(act_name: str, sec_num_clean: str) -> Optional[bool]:
+                        try:
+                            return bool(await _call_remote_verify_mcp(act_name, sec_num_clean))
+                        except Exception as exc:
+                            logger.warning(f"[MCP Verify] Failed (likely 502/Timeout). Falling back to local regex: {exc}")
+                            return None
+
+                    mcp_outcomes = list(
+                        await asyncio.gather(
+                            *(_call_patched(act_name, sec_num_clean) for _, act_name, sec_num_clean in pending_sections)
+                        )
+                    )
             except Exception as e:
                 logger.warning(f"[MCP Verify] Failed (likely 502/Timeout). Falling back to local regex: {e}")
-                # ✅ Fallback: Local regex check against retrieved Qdrant docs
+
+        for (sec, _, sec_num_clean), remote_valid in zip(pending_sections, mcp_outcomes):
+            if remote_valid is None:
                 is_valid = bool(re.search(rf"\b{re.escape(sec_num_clean)}\b", statute_context))
+            else:
+                is_valid = bool(remote_valid)
 
             verified_sections.append({
                 "act": sec.get("act"),

@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 from typing import Any, List, Optional
 from langchain_core.callbacks.manager import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -11,6 +12,16 @@ from langchain_openai import ChatOpenAI
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+_LLM_CACHE: dict[tuple[Any, ...], BaseChatModel] = {}
+_LLM_CACHE_LOCK = threading.Lock()
+_LLM_CACHE_MAX_ENTRIES = 16
+
+
+def clear_llm_cache() -> None:
+    """Clear cached LLM provider chains (useful in tests or config reloads)."""
+    with _LLM_CACHE_LOCK:
+        _LLM_CACHE.clear()
 
 
 class CustomFallbackLLM(BaseChatModel):
@@ -123,14 +134,38 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
         if isinstance(disable_thinking_raw, bool)
         else str(disable_thinking_raw).strip().lower() in ("1", "true", "yes", "on")
     )
+    groq_max_tokens = int(getattr(settings, "GROQ_MAX_TOKENS", 0) or 0) or int(
+        os.getenv("GROQ_MAX_TOKENS", "950")
+    )
     primary_pref = _resolve_key("PRIMARY_LLM").lower()
+    gemini_base_url, gemini_proxy_headers = get_gemini_proxy_config()
+
+    cache_key = (
+        bool(prefer_chat_model),
+        gemini_key,
+        gemini_m1,
+        gemini_m2,
+        gemini_m3,
+        gemini_base_url,
+        tuple(sorted(gemini_proxy_headers.items())) if gemini_proxy_headers else None,
+        groq_key,
+        groq_max_tokens,
+        zai_key,
+        zai_base_url,
+        zai_model,
+        disable_thinking,
+        primary_pref,
+    )
+    with _LLM_CACHE_LOCK:
+        cached = _LLM_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
     gemini_llm = None
     zai_llm = None
     groq_llm = None
 
     # 1. Gemini (3-tier auto-fallback waterfall: 3.5-flash-lite -> 3-flash-preview -> 3.1-flash-lite)
-    gemini_base_url, gemini_proxy_headers = get_gemini_proxy_config()
     if gemini_key:
         try:
             gemini_chain_list = []
@@ -172,7 +207,8 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
                 "base_url": zai_base_url,
                 "temperature": 0.1,
                 "max_tokens": 4096,
-                "timeout": 60.0,
+                "max_retries": 0,
+                "timeout": 30.0,
             }
             if disable_thinking:
                 # Disabling thinking stops internal reasoning tokens, eliminating 11s-57s latency spikes
@@ -188,9 +224,6 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
     # 3. Groq
     if groq_key:
         try:
-            groq_max_tokens = int(getattr(settings, "GROQ_MAX_TOKENS", 0) or 0) or int(
-                os.getenv("GROQ_MAX_TOKENS", "950")
-            )
             groq_llm = ChatGroq(
                 model="qwen/qwen3.8-27b",
                 api_key=groq_key,
@@ -237,7 +270,12 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
         if key in available:
             providers_list.append(available.pop(key))
 
-    return _chain_llms(providers_list)
+    chain = _chain_llms(providers_list)
+    with _LLM_CACHE_LOCK:
+        if len(_LLM_CACHE) >= _LLM_CACHE_MAX_ENTRIES:
+            _LLM_CACHE.clear()
+        _LLM_CACHE[cache_key] = chain
+    return chain
 
 
 def get_chat_llm() -> BaseChatModel:

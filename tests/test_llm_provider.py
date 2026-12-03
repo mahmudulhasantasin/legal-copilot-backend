@@ -123,3 +123,20 @@ def test_get_llm_passes_gemini_proxy_config(monkeypatch):
     assert first_gemini.base_url == "https://proxy.example.com/api/gemini-proxy"
     assert first_gemini.additional_headers == {"x-proxy-secret": "proxy-secret-xyz"}
 
+
+def test_get_llm_caches_identical_config_and_invalidates_on_change(monkeypatch):
+    lp.clear_llm_cache()
+    monkeypatch.setattr(lp.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(lp.settings, "GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(lp.settings, "GROQ_API_KEY", "")
+    monkeypatch.setattr(lp.settings, "ZAI_API_KEY", "")
+
+    llm1 = get_llm()
+    llm2 = get_llm()
+    assert llm1 is llm2
+
+    monkeypatch.setattr(lp.settings, "GEMINI_PRIMARY_MODEL", "gemini-3-flash-preview")
+    llm3 = get_llm()
+    assert llm3 is not llm1
+
+
