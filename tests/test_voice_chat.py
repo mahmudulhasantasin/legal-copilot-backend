@@ -387,6 +387,8 @@ async def test_synthesize_speech_falls_back_to_gemini_tts_when_edge_tts_fails(mo
     assert res["language"] == "bn"
     assert res["audio_bytes"][:4] == b"RIFF"
     assert res["audio_bytes"][8:12] == b"WAVE"
+    called_cfg = mock_gen.await_args.kwargs["config"]
+    assert getattr(called_cfg, "speech_config", None) is None
 
 
 @pytest.mark.asyncio

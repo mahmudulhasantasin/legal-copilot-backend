@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - optional until pip install edge-tts
 
 MIN_AUDIO_BYTES = 128
 MAX_TTS_CHARS = 4000
-EDGE_TTS_TIMEOUT_S = 12.0
+EDGE_TTS_TIMEOUT_S = 6.0
 GEMINI_STT_TIMEOUT_S = 25.0
 GEMINI_TTS_TIMEOUT_S = 30.0
 GEMINI_TTS_MAX_CHARS = 1800
@@ -639,7 +639,8 @@ async def _synthesize_with_gemini_tts(
         "in its original Bengali and English without translating or skipping any words:\n\n"
         f"{clean_text}"
     )
-    config = genai_types.GenerateContentConfig(
+    base_config = genai_types.GenerateContentConfig(response_modalities=["AUDIO"])
+    voice_config = genai_types.GenerateContentConfig(
         response_modalities=["AUDIO"],
         speech_config=genai_types.SpeechConfig(
             voice_config=genai_types.VoiceConfig(
@@ -650,15 +651,32 @@ async def _synthesize_with_gemini_tts(
 
     last_exc: Optional[Exception] = None
     for model_name in models_to_try:
+        # gemini-3.8-flash*-tts rejects speechConfig on some proxy/API routes and does not need it
+        cfg = base_config if "3.8" in model_name else voice_config
         try:
-            resp = await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=config,
-                ),
-                timeout=GEMINI_TTS_TIMEOUT_S,
-            )
+            try:
+                resp = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=cfg,
+                    ),
+                    timeout=GEMINI_TTS_TIMEOUT_S,
+                )
+            except Exception as first_exc:
+                if cfg is not base_config and "speechconfig" in str(first_exc).lower():
+                    logger.info(f"[Voice TTS] Retrying {model_name} without speechConfig...")
+                    resp = await asyncio.wait_for(
+                        client.aio.models.generate_content(
+                            model=model_name,
+                            contents=prompt,
+                            config=base_config,
+                        ),
+                        timeout=GEMINI_TTS_TIMEOUT_S,
+                    )
+                else:
+                    raise
+
             for cand in getattr(resp, "candidates", None) or []:
                 content = getattr(cand, "content", None)
                 for part in getattr(content, "parts", None) or []:
