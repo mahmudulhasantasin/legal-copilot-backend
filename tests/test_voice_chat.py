@@ -344,11 +344,49 @@ async def test_synthesize_speech_with_mock_edge_tts(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_synthesize_speech_returns_503_when_edge_tts_missing(monkeypatch):
+async def test_synthesize_speech_returns_503_when_all_tts_unavailable(monkeypatch):
     monkeypatch.setattr(voice_svc, "edge_tts", None)
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     with pytest.raises(HTTPException) as exc:
         await voice_svc.synthesize_speech("Hello legal world")
     assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_synthesize_speech_falls_back_to_gemini_tts_when_edge_tts_fails(monkeypatch):
+    class BrokenCommunicate:
+        def __init__(self, text, voice, rate="+0%"):
+            pass
+
+        async def stream(self):
+            raise RuntimeError("403 Invalid response status")
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(voice_svc, "edge_tts", SimpleNamespace(Communicate=BrokenCommunicate))
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    pcm_bytes = b"\x00\x00\x10\x00" * 100
+    fake_part = SimpleNamespace(
+        inline_data=SimpleNamespace(data=pcm_bytes, mime_type="audio/l16; rate=24000; channels=1")
+    )
+    fake_resp = SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[fake_part]))])
+    mock_gen = AsyncMock(return_value=fake_resp)
+    mock_client = MagicMock()
+    mock_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_client)),
+    )
+
+    res = await voice_svc.synthesize_speech("বাংলাদেশ দণ্ডবিধি ১৮৬০-এর ধারা ৩২৩ অনুযায়ী শাস্তি।")
+    assert res["provider"] == "gemini-tts"
+    assert res["media_type"] == "audio/wav"
+    assert res["language"] == "bn"
+    assert res["audio_bytes"][:4] == b"RIFF"
+    assert res["audio_bytes"][8:12] == b"WAVE"
 
 
 @pytest.mark.asyncio
@@ -366,7 +404,7 @@ async def test_chat_voice_endpoints_enforce_size_and_return_responses(monkeypatc
         await transcribe_chat_voice(audio=big_file, language="auto", current_user=user)
     assert exc.value.status_code == 413
 
-    # Valid TTS endpoint call
+    # Valid TTS endpoint call (edge-tts MP3)
     async def fake_tts(text, language=None, voice=None, rate=None):
         return {"audio_bytes": b"FAKE_MP3", "voice": "en-US-AriaNeural", "language": "en"}
 
@@ -378,6 +416,24 @@ async def test_chat_voice_endpoints_enforce_size_and_return_responses(monkeypatc
     assert tts_resp.media_type == "audio/mpeg"
     assert tts_resp.body == b"FAKE_MP3"
     assert tts_resp.headers["X-TTS-Voice"] == "en-US-AriaNeural"
+
+    # Gemini TTS fallback WAV media type
+    async def fake_gemini_tts(text, language=None, voice=None, rate=None):
+        return {
+            "audio_bytes": b"RIFF....WAVE",
+            "voice": "gemini:gemini-3.8-flash-lite-tts:Kore",
+            "language": "bn",
+            "media_type": "audio/wav",
+            "provider": "gemini-tts",
+        }
+
+    monkeypatch.setattr("app.api.chat.synthesize_speech", fake_gemini_tts)
+    wav_resp = await synthesize_chat_speech(
+        payload=VoiceTtsRequest(text="ধারা ৩২৩ অনুযায়ী শাস্তি।"),
+        current_user=user,
+    )
+    assert wav_resp.media_type == "audio/wav"
+    assert wav_resp.headers["X-TTS-Provider"] == "gemini-tts"
 
 
 @pytest.mark.asyncio

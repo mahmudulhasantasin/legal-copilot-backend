@@ -818,10 +818,11 @@ async def synthesize_chat_speech(
     )
     return Response(
         content=tts_result["audio_bytes"],
-        media_type="audio/mpeg",
+        media_type=tts_result.get("media_type", "audio/mpeg"),
         headers={
             "Cache-Control": "no-store",
             "X-TTS-Voice": tts_result["voice"],
             "X-TTS-Language": tts_result["language"],
+            "X-TTS-Provider": tts_result.get("provider", "edge-tts"),
         },
     )

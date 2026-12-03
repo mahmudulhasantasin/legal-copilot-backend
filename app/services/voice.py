@@ -1,9 +1,11 @@
 """Voice Mode service: Speech-to-Text (Gemini Multimodal + Groq Whisper) and TTS (Microsoft Edge Neural)."""
 
 import asyncio
+import io
 import logging
 import os
 import re
+import wave
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -34,7 +36,15 @@ except ImportError:  # pragma: no cover - optional until pip install edge-tts
 
 MIN_AUDIO_BYTES = 128
 MAX_TTS_CHARS = 4000
+EDGE_TTS_TIMEOUT_S = 12.0
 GEMINI_STT_TIMEOUT_S = 25.0
+GEMINI_TTS_TIMEOUT_S = 30.0
+GEMINI_TTS_MAX_CHARS = 1800
+GEMINI_TTS_MODELS = (
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.8-flash-tts",
+    "gemini-3.1-flash-tts-preview",
+)
 
 LEGAL_STT_PROMPT_BN = (
     "বাংলাদেশের আইন, ধারা, অনুচ্ছেদ, চুক্তি, মামলা, নোটিশ, জামিন, "
@@ -330,14 +340,28 @@ async def _transcribe_with_groq(
     }
 
 
+def _build_gemini_client() -> Any:
+    gemini_key = _resolve_setting("GEMINI_API_KEY", fallback_env="GOOGLE_API_KEY")
+    if not gemini_key or genai is None or genai_types is None:
+        raise RuntimeError("Gemini client unavailable.")
+
+    base_url = _resolve_setting("GEMINI_BASE_URL").rstrip("/")
+    proxy_secret = _resolve_setting("GEMINI_PROXY_SECRET")
+    client_kwargs: Dict[str, Any] = {"api_key": gemini_key}
+    if base_url:
+        http_opts: Dict[str, Any] = {"base_url": base_url}
+        if proxy_secret:
+            http_opts["headers"] = {"x-proxy-secret": proxy_secret}
+        client_kwargs["http_options"] = genai_types.HttpOptions(**http_opts)
+    return genai.Client(**client_kwargs)
+
+
 async def _transcribe_with_gemini(
     audio_bytes: bytes,
     mime_type: str,
     language: Optional[str],
 ) -> Dict[str, Any]:
-    gemini_key = _resolve_setting("GEMINI_API_KEY", fallback_env="GOOGLE_API_KEY")
-    if not gemini_key or genai is None or genai_types is None:
-        raise RuntimeError("Gemini STT client unavailable.")
+    client = _build_gemini_client()
 
     models_to_try = []
     for candidate in (
@@ -349,16 +373,6 @@ async def _transcribe_with_gemini(
             models_to_try.append(candidate)
 
     prompt = _build_gemini_stt_prompt(language)
-    base_url = _resolve_setting("GEMINI_BASE_URL").rstrip("/")
-    proxy_secret = _resolve_setting("GEMINI_PROXY_SECRET")
-    client_kwargs: Dict[str, Any] = {"api_key": gemini_key}
-    if base_url:
-        http_opts: Dict[str, Any] = {"base_url": base_url}
-        if proxy_secret:
-            http_opts["headers"] = {"x-proxy-secret": proxy_secret}
-        client_kwargs["http_options"] = genai_types.HttpOptions(**http_opts)
-
-    client = genai.Client(**client_kwargs)
     audio_part = genai_types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
     config = (
         genai_types.GenerateContentConfig(temperature=0.0)
@@ -579,6 +593,108 @@ def normalize_tts_rate(rate: Optional[str]) -> str:
     return val
 
 
+def _ensure_wav_bytes(audio_bytes: bytes, mime_type: str) -> bytes:
+    """Ensure Gemini TTS output bytes are wrapped in a valid RIFF/WAVE container."""
+    low_mime = (mime_type or "").lower()
+    if audio_bytes[:4] == b"RIFF" or "wav" in low_mime:
+        return audio_bytes
+
+    rate_match = re.search(r"rate=(\d+)", low_mime)
+    ch_match = re.search(r"channels=(\d+)", low_mime)
+    sample_rate = int(rate_match.group(1)) if rate_match else 24000
+    channels = int(ch_match.group(1)) if ch_match else 1
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(audio_bytes)
+    return buf.getvalue()
+
+
+def _resolve_gemini_tts_voice(selected_voice: str, raw_voice: Optional[str]) -> str:
+    req = (raw_voice or "").strip().lower()
+    if req == "male" or "Pradeep" in selected_voice or "Guy" in selected_voice or "Ryan" in selected_voice:
+        return "Charon"
+    return "Kore"
+
+
+async def _synthesize_with_gemini_tts(
+    clean_text: str,
+    selected_voice: str,
+    raw_voice: Optional[str] = None,
+) -> tuple[bytes, str]:
+    """Synthesize spoken WAV audio via Gemini TTS (supports mixed Bengali and English)."""
+    client = _build_gemini_client()
+    voice_name = _resolve_gemini_tts_voice(selected_voice, raw_voice)
+    override_model = _resolve_setting("GEMINI_TTS_MODEL")
+    models_to_try = [override_model] if override_model else []
+    for m in GEMINI_TTS_MODELS:
+        if m not in models_to_try:
+            models_to_try.append(m)
+
+    prompt = (
+        "Read the following legal guidance aloud clearly and naturally, word for word, "
+        "in its original Bengali and English without translating or skipping any words:\n\n"
+        f"{clean_text}"
+    )
+    config = genai_types.GenerateContentConfig(
+        response_modalities=["AUDIO"],
+        speech_config=genai_types.SpeechConfig(
+            voice_config=genai_types.VoiceConfig(
+                prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(voice_name=voice_name)
+            )
+        ),
+    )
+
+    last_exc: Optional[Exception] = None
+    for model_name in models_to_try:
+        try:
+            resp = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=config,
+                ),
+                timeout=GEMINI_TTS_TIMEOUT_S,
+            )
+            for cand in getattr(resp, "candidates", None) or []:
+                content = getattr(cand, "content", None)
+                for part in getattr(content, "parts", None) or []:
+                    inline = getattr(part, "inline_data", None)
+                    data = getattr(inline, "data", None) if inline is not None else None
+                    if data:
+                        mime = getattr(inline, "mime_type", "") or ""
+                        return _ensure_wav_bytes(data, mime), f"gemini:{model_name}:{voice_name}"
+            raise RuntimeError(f"Gemini TTS model {model_name} returned no audio bytes.")
+        except Exception as exc:
+            last_exc = exc
+            logger.warning(f"[Voice TTS] Gemini TTS model {model_name} failed: {exc}")
+            if _is_location_blocked_error(exc):
+                break
+
+    raise RuntimeError(f"All Gemini TTS models failed: {last_exc}")
+
+
+async def _synthesize_with_edge_tts(clean_text: str, selected_voice: str, norm_rate: str) -> bytes:
+    if edge_tts is None:
+        raise RuntimeError("edge-tts package is not installed.")
+
+    async def _stream() -> bytes:
+        communicate = edge_tts.Communicate(clean_text, selected_voice, rate=norm_rate)
+        audio_chunks = bytearray()
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                audio_chunks.extend(chunk["data"])
+        return bytes(audio_chunks)
+
+    data = await asyncio.wait_for(_stream(), timeout=EDGE_TTS_TIMEOUT_S)
+    if not data:
+        raise RuntimeError("edge-tts returned empty audio.")
+    return data
+
+
 async def synthesize_speech(
     text: str,
     *,
@@ -586,40 +702,48 @@ async def synthesize_speech(
     voice: Optional[str] = None,
     rate: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Synthesize spoken MP3 audio using Microsoft Edge Neural TTS (`edge-tts`)."""
+    """Synthesize spoken audio using Edge Neural TTS with automatic Gemini TTS fallback."""
     clean_text = prepare_text_for_tts(text)
     if not clean_text:
         raise HTTPException(status_code=400, detail="No readable text provided for speech synthesis.")
 
     selected_voice, resolved_lang = resolve_tts_voice(clean_text, language=language, voice=voice)
     norm_rate = normalize_tts_rate(rate)
+    tts_pref = (_resolve_setting("TTS_PROVIDER") or "auto").lower()
 
-    if edge_tts is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Server TTS engine (edge-tts) is not installed.",
-        )
+    if tts_pref != "gemini" and edge_tts is not None:
+        try:
+            audio_bytes = await _synthesize_with_edge_tts(clean_text, selected_voice, norm_rate)
+            return {
+                "audio_bytes": audio_bytes,
+                "voice": selected_voice,
+                "language": resolved_lang,
+                "media_type": "audio/mpeg",
+                "provider": "edge-tts",
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning(f"[Voice TTS] edge-tts failed ({selected_voice}), trying Gemini TTS fallback: {exc}")
 
-    try:
-        communicate = edge_tts.Communicate(clean_text, selected_voice, rate=norm_rate)
-        audio_chunks = bytearray()
-        async for chunk in communicate.stream():
-            if chunk.get("type") == "audio" and chunk.get("data"):
-                audio_chunks.extend(chunk["data"])
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.warning(f"[Voice TTS] edge-tts synthesis failed ({selected_voice}): {exc}")
-        raise HTTPException(
-            status_code=503,
-            detail="Speech synthesis failed. Please try again or use browser audio.",
-        )
+    gemini_key = _resolve_setting("GEMINI_API_KEY", fallback_env="GOOGLE_API_KEY")
+    if gemini_key and genai is not None and genai_types is not None:
+        try:
+            gemini_text = prepare_text_for_tts(text, max_chars=GEMINI_TTS_MAX_CHARS)
+            audio_bytes, gemini_voice = await _synthesize_with_gemini_tts(
+                gemini_text, selected_voice, raw_voice=voice
+            )
+            return {
+                "audio_bytes": audio_bytes,
+                "voice": gemini_voice,
+                "language": resolved_lang,
+                "media_type": "audio/wav",
+                "provider": "gemini-tts",
+            }
+        except Exception as exc:
+            logger.warning(f"[Voice TTS] Gemini TTS failed: {exc}")
 
-    if not audio_chunks:
-        raise HTTPException(status_code=503, detail="Speech synthesis returned empty audio.")
-
-    return {
-        "audio_bytes": bytes(audio_chunks),
-        "voice": selected_voice,
-        "language": resolved_lang,
-    }
+    raise HTTPException(
+        status_code=503,
+        detail="Speech synthesis failed. Please try again or use browser audio.",
+    )
