@@ -146,15 +146,19 @@ class RequestVerificationResponse(BaseModel):
 _CLAUSE_TYPE_WEIGHTS: Dict[str, float] = {
     "LIABILITY_CAP": 3.0,
     "INDEMNITY": 3.0,
+    "TITLE_OWNERSHIP": 2.8,
+    "ENCUMBRANCE_MORTGAGE": 2.6,
     "TERMINATION": 2.5,
     "PAYMENT_PENALTY": 2.5,
     "IP": 2.5,
     "DATA_PROTECTION": 2.5,
     "NON_COMPETE": 2.5,
     "REGISTRATION_STAMP": 2.5,
+    "POSSESSION_DELIVERY": 2.2,
     "DISPUTE": 2.0,
     "TAX_TDS_VDS": 2.0,
     "AMENDMENT": 1.8,
+    "TIMELINE_DELIVERY": 1.8,
     "CONFIDENTIALITY": 1.8,
     "WARRANTY": 1.5,
     "FORCE_MAJEURE": 1.5,
@@ -168,15 +172,19 @@ _CLAUSE_TYPE_WEIGHTS: Dict[str, float] = {
 _CLAUSE_TYPE_LABELS: Dict[str, str] = {
     "LIABILITY_CAP": "Liability & Damages Cap",
     "INDEMNITY": "Indemnification Exposure",
+    "TITLE_OWNERSHIP": "Title & Ownership Verification",
+    "ENCUMBRANCE_MORTGAGE": "Encumbrance & Lien Risk",
     "TERMINATION": "Termination & Restitution",
     "PAYMENT_PENALTY": "Payment Terms & Penalties",
     "IP": "Intellectual Property Rights",
     "DATA_PROTECTION": "Data Privacy & Security",
     "NON_COMPETE": "Restraint of Trade / Non-Compete",
     "REGISTRATION_STAMP": "Registration & Stamp Compliance",
+    "POSSESSION_DELIVERY": "Possession & Handover",
     "DISPUTE": "Dispute Forum & Arbitration",
     "TAX_TDS_VDS": "Tax / TDS & VAT Allocation",
     "AMENDMENT": "Amendment & Variation Controls",
+    "TIMELINE_DELIVERY": "Timelines & Deadlines",
     "CONFIDENTIALITY": "Confidentiality & Vicarious Liability",
     "WARRANTY": "Warranties & Maintenance",
     "FORCE_MAJEURE": "Force Majeure & Frustration",
@@ -184,13 +192,96 @@ _CLAUSE_TYPE_LABELS: Dict[str, str] = {
     "GOVERNING_LAW": "Governing Law & Jurisdiction",
     "PARTIES": "Party Authority & Identification",
     "BOILERPLATE": "General Boilerplate",
+    "REMAINING_DOMAINS": "Other Risk Domains",
     "OTHER": "Other Contractual Terms",
 }
+
+_DOMAIN_INFER_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("REGISTRATION_STAMP", ("registration", "sub-registrar", "stamp", "17a", "17(1)", "specific relief", "নিবন্ধন", "রেজিস্ট্রেশন", "সাব-রেজিস্ট্রার", "স্ট্যাম্প", "বায়না")),
+    ("TITLE_OWNERSHIP", ("title", "ownership", "khatian", "porcha", "mutation", "chain of title", "মালিকানা", "স্বত্ব", "খতিয়ান", "পর্চা", "নামজারি", "দাগ")),
+    ("ENCUMBRANCE_MORTGAGE", ("encumbrance", "mortgage", "lien", "charge", "pledge", "দায়বদ্ধ", "বন্ধক", "দায়মুক্ত", "তৃতীয় পক্ষের দাবি")),
+    ("POSSESSION_DELIVERY", ("possession", "handover", "vacant possession", "দখল", "হস্তান্তর")),
+    ("PAYMENT_PENALTY", ("payment", "earnest", "forfeit", "installment", "penalty", "liquidated", "interest", "consideration", "sec 74", "section 74", "মূল্য", "অর্থ", "পরিশোধ", "কিস্তি", "বাজেয়াপ্ত", "সুদ", "জরিমানা")),
+    ("TERMINATION", ("terminat", "rescind", "rescission", "cancel", "refund", "restitution", "বাতিল", "রদ", "ফেরত")),
+    ("TAX_TDS_VDS", ("tax", "tds", "vat", "vds", "revenue", "khajna", "কর", "ভ্যাট", "খাজনা", "ভূমি উন্নয়ন")),
+    ("INDEMNITY", ("indemnif", "hold harmless", "ক্ষতিপূরণ", "দায়মুক্তি")),
+    ("LIABILITY_CAP", ("liability", "cap", "consequential", "damages", "সীমিত দায়")),
+    ("TIMELINE_DELIVERY", ("timeline", "deadline", "milestone", "completion", "extension", "সময়সীমা", "তারিখ", "মেয়াদ")),
+    ("WARRANTY", ("warrant", "defect", "maintenance", "defect liability", "রক্ষণাবেক্ষণ", "ত্রুটি")),
+    ("DISPUTE", ("arbitrat", "dispute", "litigation", "tribunal", "jurisdiction", "সালিশ", "বিরোধ", "আদালত")),
+    ("FORCE_MAJEURE", ("force majeure", "act of god", "frustration", "দৈব", "প্রাকৃতিক দুর্যোগ")),
+    ("PARTIES", ("party", "authority", "schedule", "description of property", "তফসিল", "প্রথম পক্ষ", "দ্বিতীয় পক্ষ", "পরিচয়")),
+)
+
+
+def _infer_clause_type(clause: dict) -> str:
+    raw = str(clause.get("clause_type") or "").strip().upper()
+    if raw and raw != "OTHER" and raw in _CLAUSE_TYPE_WEIGHTS:
+        return raw
+    blob = " ".join([
+        str(clause.get("clause_title") or ""),
+        str(clause.get("issue_headline") or ""),
+        str(clause.get("violated_law") or ""),
+        str(clause.get("original_text") or clause.get("flagged_text") or "")[:300],
+    ]).lower()
+    for domain, keywords in _DOMAIN_INFER_RULES:
+        if any(kw in blob for kw in keywords):
+            return domain
+    return raw if raw in _CLAUSE_TYPE_WEIGHTS else "OTHER"
+
+
+def _reconcile_risk_factors(
+    bucket_points: Dict[str, Dict[str, Any]],
+    total_weighted_points: float,
+    target_score: int,
+) -> List[Dict[str, Any]]:
+    """
+    Partitions target_score across top risk domains (+ a Remaining Domains bucket
+    if > 6 domains exist) using Largest Remainder apportionment so contributions
+    ALWAYS sum exactly to target_score.
+    """
+    if total_weighted_points <= 0 or target_score <= 0 or not bucket_points:
+        return []
+
+    sorted_buckets = sorted(bucket_points.values(), key=lambda x: x["raw_points"], reverse=True)
+    if len(sorted_buckets) > 6:
+        displayed = list(sorted_buckets[:5])
+        tail = sorted_buckets[5:]
+        displayed.append({
+            "key": "REMAINING_DOMAINS",
+            "label": _CLAUSE_TYPE_LABELS["REMAINING_DOMAINS"],
+            "count": sum(int(b["count"]) for b in tail),
+            "weight": 1.0,
+            "raw_points": sum(float(b["raw_points"]) for b in tail),
+        })
+    else:
+        displayed = list(sorted_buckets)
+
+    exact_shares = [(float(b["raw_points"]) / total_weighted_points) * target_score for b in displayed]
+    floors = [int(x) for x in exact_shares]
+    remainder = target_score - sum(floors)
+    if remainder > 0:
+        order = sorted(range(len(displayed)), key=lambda i: (exact_shares[i] - floors[i], exact_shares[i]), reverse=True)
+        for i in order[:remainder]:
+            floors[i] += 1
+
+    return [
+        {
+            "key": b["key"],
+            "label": b["label"],
+            "count": b["count"],
+            "weight": b["weight"],
+            "contribution": floors[idx],
+        }
+        for idx, b in enumerate(displayed)
+        if floors[idx] > 0
+    ]
 
 
 def _calculate_metrics(
     clauses: List[dict],
     missing_provisions: Optional[List[dict]] = None,
+    target_score: Optional[int] = None,
 ) -> tuple[Dict[str, int], int, RiskLevel, str, List[Dict[str, Any]]]:
     """
     Explainable weighted risk scoring model:
@@ -241,7 +332,7 @@ def _calculate_metrics(
             sev_mult = 0.0
 
         if sev_mult > 0:
-            ctype = str(c.get("clause_type") or "OTHER").upper()
+            ctype = _infer_clause_type(c)
             weight = _CLAUSE_TYPE_WEIGHTS.get(ctype, 1.2)
             pts = weight * sev_mult * 7.5
             total_weighted_points += pts
@@ -279,17 +370,8 @@ def _calculate_metrics(
         raw_norm = round(100.0 * (1.0 - (2.718281828 ** (-total_weighted_points / 55.0))))
         score = min(98 if (critical + high) < 6 else 100, max(12, raw_norm))
 
-    risk_factors: List[Dict[str, Any]] = []
-    if total_weighted_points > 0:
-        for b in sorted(bucket_points.values(), key=lambda x: x["raw_points"], reverse=True)[:6]:
-            contribution = round((b["raw_points"] / total_weighted_points) * score)
-            risk_factors.append({
-                "key": b["key"],
-                "label": b["label"],
-                "count": b["count"],
-                "weight": b["weight"],
-                "contribution": contribution,
-            })
+    effective_score = target_score if target_score is not None else score
+    risk_factors = _reconcile_risk_factors(bucket_points, total_weighted_points, effective_score)
 
     if critical > 0 or high >= 2 or score >= 60:
         overall = RiskLevel.HIGH
@@ -609,7 +691,7 @@ async def _execute_contract_audit(
             "clause_number": clause_num_str,
             "clause_title": risk.get("clause_title", f"Clause {idx}"),
             "page_number": risk.get("page_number"),
-            "clause_type": risk.get("clause_type", "OTHER"),
+            "clause_type": _infer_clause_type(risk),
             "finding_category": risk.get("finding_category", "COMPLIANT" if is_comp else "COMMERCIAL_EXPOSURE"),
             "risk_level": risk_label,
             "priority": risk.get("priority", "NONE" if is_comp else "SHOULD_FIX"),
@@ -991,13 +1073,21 @@ async def get_shared_contract_report(
                 lawyer_name = lu.full_name
 
     saved_clauses = memo.clauses_analysis or []
-    counts, _, _, _, fallback_factors = _calculate_metrics(saved_clauses, memo.missing_provisions or [])
+    counts, _, _, _, fallback_factors = _calculate_metrics(
+        saved_clauses, memo.missing_provisions or [], target_score=memo.risk_score
+    )
+    stored_factors = memo.risk_factors or []
+    factors_reconciled = (
+        bool(stored_factors)
+        and sum(int(f.get("contribution", 0)) for f in stored_factors) == (memo.risk_score or 0)
+        and all(f.get("key") != "OTHER" for f in stored_factors)
+    )
     return _build_memo_response(
         contract=contract,
         memo=memo,
         counts=counts,
         risk_grade_str=memo.overall_risk.value,
-        risk_factors=memo.risk_factors if memo.risk_factors else fallback_factors,
+        risk_factors=stored_factors if factors_reconciled else fallback_factors,
         lawyer_name=lawyer_name,
         include_lawyer_notes=False,
     )
@@ -1295,14 +1385,22 @@ async def get_contract_detail(
                 lawyer_name = lawyer_user.full_name
 
     saved_clauses = memo.clauses_analysis or []
-    counts, _, _, _, fallback_factors = _calculate_metrics(saved_clauses, memo.missing_provisions or [])
+    counts, _, _, _, fallback_factors = _calculate_metrics(
+        saved_clauses, memo.missing_provisions or [], target_score=memo.risk_score
+    )
+    stored_factors = memo.risk_factors or []
+    factors_reconciled = (
+        bool(stored_factors)
+        and sum(int(f.get("contribution", 0)) for f in stored_factors) == (memo.risk_score or 0)
+        and all(f.get("key") != "OTHER" for f in stored_factors)
+    )
 
     return _build_memo_response(
         contract=contract,
         memo=memo,
         counts=counts,
         risk_grade_str=memo.overall_risk.value,
-        risk_factors=memo.risk_factors if memo.risk_factors else fallback_factors,
+        risk_factors=stored_factors if factors_reconciled else fallback_factors,
         lawyer_name=lawyer_name,
     )
 

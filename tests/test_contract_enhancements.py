@@ -248,3 +248,29 @@ async def test_bangla_language_party_value_coverage_and_statute_grounding(monkey
     assert verified[0]["verification_status"] == "VERIFIED"
 
 
+def test_explainable_risk_factors_reconciliation_and_inference():
+    from app.api.contract import _calculate_metrics, _infer_clause_type
+
+    assert _infer_clause_type({"clause_type": "OTHER", "clause_title": "মালিকানা ও স্বত্ব", "flagged_text": "পর্চা ও খতিয়ান অনুযায়ী"}) == "TITLE_OWNERSHIP"
+    assert _infer_clause_type({"clause_type": "OTHER", "clause_title": "Possession", "flagged_text": "Vacant possession handover"}) == "POSSESSION_DELIVERY"
+    assert _infer_clause_type({"clause_type": "OTHER", "issue_headline": "Registration within 30 days under s.17A"}) == "REGISTRATION_STAMP"
+
+    # 8 distinct risk domains should collapse into top 5 + REMAINING_DOMAINS and sum strictly to score
+    sample_clauses = [
+        {"clause_type": "OTHER", "clause_title": "মালিকানা ও খতিয়ান", "severity": "HIGH", "risk_level": "HIGH", "is_compliant": False},
+        {"clause_type": "OTHER", "clause_title": "দখল হস্তান্তর", "severity": "HIGH", "risk_level": "HIGH", "is_compliant": False},
+        {"clause_type": "TERMINATION", "severity": "HIGH", "risk_level": "HIGH", "is_compliant": False},
+        {"clause_type": "PAYMENT_PENALTY", "severity": "HIGH", "risk_level": "HIGH", "is_compliant": False},
+        {"clause_type": "REGISTRATION_STAMP", "severity": "HIGH", "risk_level": "HIGH", "is_compliant": False},
+        {"clause_type": "TAX_TDS_VDS", "severity": "MODERATE", "risk_level": "MODERATE", "is_compliant": False},
+        {"clause_type": "INDEMNITY", "severity": "HIGH", "risk_level": "HIGH", "is_compliant": False},
+        {"clause_type": "WARRANTY", "severity": "MODERATE", "risk_level": "MODERATE", "is_compliant": False},
+    ]
+    _, score, _, _, factors = _calculate_metrics(sample_clauses, [])
+    assert sum(f["contribution"] for f in factors) == score
+    assert any(f["key"] == "TITLE_OWNERSHIP" for f in factors)
+    assert any(f["key"] == "REMAINING_DOMAINS" for f in factors)
+    assert all(f["key"] != "OTHER" for f in factors)
+
+
+
