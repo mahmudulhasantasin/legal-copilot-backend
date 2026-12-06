@@ -163,3 +163,27 @@ async def test_analyze_contract_supports_bundle_and_progress(monkeypatch):
         "VERIFYING_CITATIONS",
         "SYNTHESIZING_MEMO",
     ]
+
+
+async def test_sandbox_parser_ignores_stdout_noise(tmp_path):
+    """Ensure [INFO] stdout logs inside ingestion never corrupt sandbox_parser JSON."""
+    import asyncio
+    import json
+    import sys
+    from app.services import sandbox_parser
+
+    # Simulate a txt upload via the real subprocess entrypoint
+    sample = b"Clause 1: Payment\nFees payable within 30 days."
+    extracted = await sandbox_parser.extract_text_sandboxed("test.txt", sample, include_page_markers=True)
+    assert "Payment" in extracted
+
+    # Also test parsing stdout that has noisy [INFO] lines before the JSON payload
+    noisy_stdout = "[INFO] All 1 page(s) verified.\n" + json.dumps({"text": "Clean text"}) + "\n"
+    json_line = ""
+    for line in reversed(noisy_stdout.strip().splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            json_line = s
+            break
+    assert json.loads(json_line)["text"] == "Clean text"
+

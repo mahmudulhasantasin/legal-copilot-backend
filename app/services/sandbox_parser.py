@@ -7,6 +7,7 @@ secrets or crash the main Uvicorn worker.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -83,11 +84,18 @@ async def extract_text_sandboxed(
             raise ValueError("Document parsing timed out in isolated sandbox.")
 
         out_text = stdout.decode("utf-8", errors="replace").strip()
+        json_line = ""
+        for line in reversed(out_text.splitlines()):
+            s = line.strip()
+            if s.startswith("{") and s.endswith("}"):
+                json_line = s
+                break
+
         if proc.returncode != 0:
             err_msg = ""
-            if out_text:
+            if json_line:
                 try:
-                    parsed_err = json.loads(out_text)
+                    parsed_err = json.loads(json_line)
                     err_msg = parsed_err.get("error", "")
                     if parsed_err.get("kind") == "ValueError" and err_msg:
                         raise ValueError(err_msg)
@@ -97,7 +105,9 @@ async def extract_text_sandboxed(
             logger.warning(f"[SandboxParser] Child failed (rc={proc.returncode}): {err_msg or stderr_msg}")
             raise RuntimeError(err_msg or stderr_msg or "Isolated parser process failed.")
 
-        result = json.loads(out_text)
+        if not json_line:
+            raise RuntimeError("Isolated parser returned no JSON payload.")
+        result = json.loads(json_line)
         return str(result.get("text", ""))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -112,11 +122,12 @@ async def _cli_main() -> int:
     try:
         with open(file_path, "rb") as fh:
             raw_bytes = fh.read()
-        text = await extract_text_from_file(
-            os.path.basename(file_path),
-            raw_bytes,
-            include_page_markers=include_markers,
-        )
+        with contextlib.redirect_stdout(sys.stderr):
+            text = await extract_text_from_file(
+                os.path.basename(file_path),
+                raw_bytes,
+                include_page_markers=include_markers,
+            )
         print(json.dumps({"text": text}, ensure_ascii=False))
         return 0
     except ValueError as ve:

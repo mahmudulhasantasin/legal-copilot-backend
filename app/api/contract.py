@@ -453,6 +453,9 @@ async def _prepare_upload_bundle(
 
     try:
         raw_text = await extract_text_sandboxed(file.filename or f"upload{ext}", file_bytes, include_page_markers=True)
+    except json.JSONDecodeError as je:
+        logger.error(f"[Ingestion] Parser returned malformed JSON: {je}")
+        raise HTTPException(400, "Could not read text from the uploaded file.")
     except ValueError as ve:
         raise HTTPException(400, str(ve))
     except Exception as e:
