@@ -216,6 +216,7 @@ Return strictly a valid JSON object without markdown code fences:
       "commercial_impact": "Practical financial, operational, or litigation impact on the protected party.",
       "missing_information": "Any factual assumption or missing info required to finalize advice (empty string if none).",
       "negotiation_guidance": "Concise talking point for counterparty negotiation (empty string if compliant).",
+      "counterparty_pushback": "Likely counterparty objection and how to counter it with commercial/statutory leverage (empty string if compliant).",
       "redline_mode": "MINIMAL_AMENDMENT | PROTECTIVE_AMENDMENT | ALTERNATIVE_DRAFT | NONE",
       "recommendation": "Complete, copy-paste-ready replacement clause preserving valid terms (empty string if compliant).",
       "fallback_position": "Practical compromise position if counterparty rejects the primary redline (empty string if compliant).",
@@ -226,7 +227,7 @@ Return strictly a valid JSON object without markdown code fences:
 """
 
 
-SYSTEM_CROSS_CLAUSE_PROMPT = """You are a Senior Commercial Contracts Counsel reviewing the full contract architecture for cross-clause conflicts and internal drafting contradictions.
+SYSTEM_CROSS_CLAUSE_PROMPT = """You are a Senior Commercial Contracts Counsel reviewing the full contract architecture (including any attached SOW, Addendum, or supporting schedules) for cross-clause and cross-document conflicts and internal drafting contradictions.
 
 Task:
 Review the provided Deal Context and Clause Summaries together to detect ONLY genuine conflicts BETWEEN clauses or self-contradictions across the agreement (for example: Dispute Resolution mandating Arbitration vs Governing Law granting courts 'exclusive jurisdiction over all disputes'; Payment requiring 100% upfront vs Termination denying refunds; IP transferring before payment vs Vendor retaining reuse rights; Maintenance/Warranty conflicts; Amendment allowing unilateral email changes).

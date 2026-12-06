@@ -90,6 +90,7 @@ class Contract(Base):
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)  # Supabase storage path
     file_size_mb: Mapped[float] = mapped_column(Numeric(10, 2), default=0.0)
     file_mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    document_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # ── Visibility ──
     is_workspace_shared: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -1,20 +1,24 @@
+import asyncio
+import hashlib
+import json
 import os
 import re
+import time
 import uuid
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Callable, Awaitable
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, desc, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from supabase import create_client, Client
 
 from app.config import settings
-from app.core.database import get_db
+from app.core.database import AsyncSessionLocal, get_db
 from app.core.uploads import read_upload_limited, validate_and_scan_upload
 from app.core.security import get_current_user, check_and_deduct_credits, refund_credits
 from app.core.pricing import get_audit_cost, get_service_cost, get_lawyer_verification_split
@@ -22,7 +26,14 @@ from app.models.user import User, UserRole, CreditTxType
 from app.models.lawyer import LawyerProfile           # ✅ NEW — for GET /{id}
 from app.models.memo import Contract, ContractMemo, RiskLevel, HITLStatus
 from app.models.playbook import CompanyPlaybook
-from app.services.ingestion import extract_text_from_file, sanitize_pii
+from app.services.ingestion import extract_text_from_file, sanitize_pii_reversible
+from app.services.contract_enhancements import (
+    create_share_token,
+    deal_preferences_to_playbook_rules,
+    extract_source_pages,
+    parse_deal_preferences,
+    verify_share_token,
+)
 from app.services.sandbox_parser import extract_text_sandboxed
 from app.agents.contract_graph import analyze_contract_risk_async
 from app.services.lawyer_assignment import generate_initial_offer
@@ -80,6 +91,7 @@ class ClauseAnalysisItem(BaseModel):
     statute_verified_label: Optional[str] = None
     commercial_risk: Optional[str] = None
     negotiation_guidance: Optional[str] = None
+    counterparty_pushback: Optional[str] = None
 
 
 class ContractMemoResponse(BaseModel):
@@ -111,6 +123,10 @@ class ContractMemoResponse(BaseModel):
     completed_at: Optional[datetime] = None
     pii_redactions_count: Optional[int] = 0
     language: Optional[str] = "en"
+    document_sha256: Optional[str] = None
+    source_pages: Optional[List[Dict[str, Any]]] = None
+    deadlines_timeline: Optional[List[Dict[str, Any]]] = None
+    supporting_documents: Optional[List[str]] = None
 
 
 class RequestVerificationResponse(BaseModel):
@@ -319,29 +335,122 @@ async def _upload_to_supabase(file_bytes: bytes, filename: str, user_id: int, co
 
 
 # ──────────────────────────────────────────────────────────
-# ENDPOINTS
+# EPHEMERAL PII CACHE & ASYNC AUDIT JOB REGISTRY
 # ──────────────────────────────────────────────────────────
 
-@router.post("/upload", response_model=ContractMemoResponse)
-async def upload_and_audit(
-    file: UploadFile = File(...),
-    title: Optional[str] = Form(None),
-    audited_for: Optional[str] = Form("CLIENT"),
-    language: Optional[str] = Form("en"),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
+_PII_CACHE_TTL_S = 7200  # 2 hours in memory only (never persisted to DB)
+_PII_RESTORE_CACHE: Dict[tuple, Dict[str, Any]] = {}
+
+_AUDIT_JOB_TTL_S = 3600
+_AUDIT_JOBS: Dict[str, Dict[str, Any]] = {}
+
+_STAGE_LABELS = {
+    "EXTRACTING_TEXT": "Extracting text & running OCR",
+    "SCRUBBING_PII": "Scrubbing sensitive PII locally",
+    "PARSING_CLAUSES": "Segmenting clauses & deal metadata",
+    "RETRIEVING_STATUTES": "Matching Bangladesh statutory corpus",
+    "ANALYZING_CLAUSES": "Auditing clauses & cross-document risks",
+    "VERIFYING_CITATIONS": "Verifying statutory citations & quotes",
+    "SYNTHESIZING_MEMO": "Synthesizing executive decision & redlines",
+    "COMPLETED": "Audit completed",
+    "FAILED": "Audit failed",
+}
+
+
+def _store_ephemeral_pii_map(user_id: int, contract_id: int, token_map: Dict[str, str]) -> None:
+    if not token_map:
+        return
+    now = time.time()
+    for k in [key for key, v in _PII_RESTORE_CACHE.items() if v.get("expires_at", 0) < now]:
+        _PII_RESTORE_CACHE.pop(k, None)
+    if len(_PII_RESTORE_CACHE) >= 300:
+        oldest_key = min(_PII_RESTORE_CACHE, key=lambda k: _PII_RESTORE_CACHE[k].get("expires_at", 0))
+        _PII_RESTORE_CACHE.pop(oldest_key, None)
+    _PII_RESTORE_CACHE[(user_id, contract_id)] = {
+        "expires_at": now + _PII_CACHE_TTL_S,
+        "token_map": token_map,
+    }
+
+
+def _get_ephemeral_pii_map(user_id: int, contract_id: int) -> Optional[Dict[str, str]]:
+    entry = _PII_RESTORE_CACHE.get((user_id, contract_id))
+    if not entry:
+        return None
+    if entry.get("expires_at", 0) < time.time():
+        _PII_RESTORE_CACHE.pop((user_id, contract_id), None)
+        return None
+    return entry.get("token_map")
+
+
+def _prune_audit_jobs() -> None:
+    now = time.time()
+    for jid in [k for k, v in _AUDIT_JOBS.items() if v.get("expires_at", 0) < now]:
+        _AUDIT_JOBS.pop(jid, None)
+
+
+def _build_memo_response(
+    *,
+    contract: Contract,
+    memo: ContractMemo,
+    counts: Dict[str, int],
+    risk_grade_str: str,
+    risk_factors: List[Dict[str, Any]],
+    lawyer_name: Optional[str] = None,
+    include_lawyer_notes: bool = True,
+) -> ContractMemoResponse:
+    deal_meta = memo.deal_metadata or {}
+    audit_meta = memo.audit_metadata or {}
+    source_pages = audit_meta.get("source_pages") if isinstance(audit_meta.get("source_pages"), list) else None
+    clean_audit_meta = {k: v for k, v in audit_meta.items() if k != "source_pages"}
+    return ContractMemoResponse(
+        memo_id=memo.id,
+        contract_id=contract.id,
+        title=contract.title,
+        overall_risk=memo.overall_risk,
+        risk_grade=risk_grade_str,
+        risk_score=memo.risk_score,
+        executive_summary=memo.executive_summary or "",
+        executive_decision=memo.executive_decision or {},
+        risk_factors=risk_factors,
+        counts=counts,
+        clauses=[ClauseAnalysisItem(**c) for c in (memo.clauses_analysis or [])],
+        missing_provisions=memo.missing_provisions or [],
+        domain=memo.domain,
+        domain_name=memo.domain_name,
+        party_a=memo.party_a,
+        party_b=memo.party_b,
+        deal_metadata=deal_meta,
+        audit_metadata=clean_audit_meta,
+        audited_for=memo.audited_for or "CLIENT",
+        stamp_duty_advisory=memo.stamp_duty_advisory,
+        hitl_status=memo.hitl_status,
+        lawyer_name=lawyer_name,
+        lawyer_notes=memo.lawyer_notes if include_lawyer_notes else None,
+        lawyer_signature=memo.lawyer_signature,
+        lawyer_verified_at=memo.lawyer_verified_at,
+        completed_at=memo.completed_at,
+        pii_redactions_count=memo.pii_redactions_count or 0,
+        language=clean_audit_meta.get("language", "en"),
+        document_sha256=getattr(contract, "document_sha256", None) or clean_audit_meta.get("document_sha256"),
+        source_pages=source_pages,
+        deadlines_timeline=deal_meta.get("deadlines_timeline") or [],
+        supporting_documents=deal_meta.get("supporting_documents") or [],
+    )
+
+
+async def _prepare_upload_bundle(
+    file: UploadFile,
+    supporting_files: List[UploadFile],
+) -> Dict[str, Any]:
     allowed_types = [".pdf", ".docx", ".doc", ".png", ".jpg", ".jpeg", ".txt"]
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in allowed_types:
         raise HTTPException(400, f"Unsupported file format. Allowed: {', '.join(allowed_types)}")
 
-    # File size validation before credit deduction. Chunked read with hard cap (SEC-DOS-01)
-    MAX_FILE_SIZE_BYTES = settings.MAX_CONTRACT_UPLOAD_MB * 1024 * 1024  # 20 MB default
-    file_bytes = await read_upload_limited(file, MAX_FILE_SIZE_BYTES)
+    max_file_bytes = settings.MAX_CONTRACT_UPLOAD_MB * 1024 * 1024
+    file_bytes = await read_upload_limited(file, max_file_bytes)
     safe_content_type = await validate_and_scan_upload(file_bytes, ext)
 
-    # Parse inside isolated subprocess before deducting credits or storing untrusted bytes
     try:
         raw_text = await extract_text_sandboxed(file.filename or f"upload{ext}", file_bytes, include_page_markers=True)
     except ValueError as ve:
@@ -353,26 +462,69 @@ async def upload_and_audit(
     if not raw_text.strip():
         raise HTTPException(400, "The uploaded document contains no readable text.")
 
-    cost = get_audit_cost(current_user.role)
-    deduction = await check_and_deduct_credits(
-        user=current_user,
-        db=db,
-        cost=cost,
-        tx_type=CreditTxType.CONTRACT_AUDIT,
-        description=f"AI Audit: {(file.filename or 'contract')[:30]}",
-        commit=False
-    )
+    supporting_docs: List[Dict[str, str]] = []
+    for sup_file in (supporting_files or [])[:3]:
+        if not sup_file or not sup_file.filename:
+            continue
+        sup_ext = os.path.splitext(sup_file.filename)[1].lower()
+        if sup_ext not in allowed_types:
+            raise HTTPException(400, f"Unsupported supporting file format: {sup_file.filename}")
+        sup_bytes = await read_upload_limited(sup_file, max_file_bytes)
+        await validate_and_scan_upload(sup_bytes, sup_ext)
+        try:
+            sup_text = await extract_text_sandboxed(sup_file.filename, sup_bytes, include_page_markers=False)
+        except Exception as exc:
+            raise HTTPException(400, f"Could not read supporting file {sup_file.filename}: {exc}")
+        if sup_text.strip():
+            supporting_docs.append({"filename": sup_file.filename, "text": sup_text})
+
+    return {
+        "ext": ext,
+        "filename": file.filename or f"contract{ext}",
+        "file_bytes": file_bytes,
+        "safe_content_type": safe_content_type,
+        "raw_text": raw_text,
+        "supporting_docs": supporting_docs,
+        "document_sha256": hashlib.sha256(file_bytes).hexdigest(),
+    }
+
+
+async def _execute_contract_audit(
+    *,
+    db: AsyncSession,
+    current_user: User,
+    bundle: Dict[str, Any],
+    title: Optional[str],
+    audited_for: Optional[str],
+    language: Optional[str],
+    deal_preferences: Optional[str],
+    progress_cb: Optional[Callable[[str, int, str], Awaitable[None]]] = None,
+) -> ContractMemoResponse:
+    async def _emit(stage: str, pct: int, detail: str) -> None:
+        if progress_cb is not None:
+            try:
+                await progress_cb(stage, pct, detail)
+            except Exception:
+                pass
+
+    await _emit("SCRUBBING_PII", 25, "Masking personal identifiers prior to analysis...")
+    raw_text = bundle["raw_text"]
+    sanitized_text, pii_stats, token_map = sanitize_pii_reversible(raw_text)
+    if pii_stats.get("total", 0) > 0:
+        logger.info(f"[PII Redactor] Sanitized {pii_stats['total']} PII items from contract {bundle['filename']}")
+
+    sanitized_supporting: List[Dict[str, str]] = []
+    for sdoc in bundle.get("supporting_docs") or []:
+        s_clean, s_stats, s_map = sanitize_pii_reversible(sdoc["text"])
+        token_map.update(s_map)
+        pii_stats["total"] = int(pii_stats.get("total", 0)) + int(s_stats.get("total", 0))
+        sanitized_supporting.append({"filename": sdoc["filename"], "text": s_clean})
 
     storage_path = await _upload_to_supabase(
-        file_bytes, file.filename or f"contract{ext}", current_user.id, safe_content_type
+        bundle["file_bytes"], bundle["filename"], current_user.id, bundle["safe_content_type"]
     )
 
-    # ✅ Sovereign PII Sanitizer: scrub sensitive personal, financial & entity data before AI analysis
-    sanitized_text, pii_stats = sanitize_pii(raw_text)
-    if pii_stats.get("total", 0) > 0:
-        logger.info(f"[PII Redactor] Sanitized {pii_stats['total']} PII items from contract {file.filename}")
-
-    playbook_rules = []
+    playbook_rules: List[Dict[str, Any]] = []
     if current_user.is_enterprise_user and current_user.enterprise_id:
         pb = await db.scalar(
             select(CompanyPlaybook)
@@ -383,23 +535,35 @@ async def upload_and_audit(
             .order_by(CompanyPlaybook.created_at.desc(), CompanyPlaybook.id.desc())
         )
         if pb and pb.rules_json:
-            playbook_rules = pb.rules_json
+            playbook_rules = list(pb.rules_json)
+
+    parsed_prefs = parse_deal_preferences(deal_preferences)
+    if parsed_prefs:
+        playbook_rules.extend(deal_preferences_to_playbook_rules(parsed_prefs))
 
     lang_clean = "bn" if str(language or "").lower().startswith("bn") else "en"
     audited_for_clean = (audited_for or "CLIENT").upper()
 
-    # ✅ METRICS: Track Audit Latency
     async with timed_event(
         db, "audit_completed",
         user_id=current_user.id,
-        event_data={"file_ext": ext, "has_playbook": bool(playbook_rules), "audited_for": audited_for_clean, "pii_redacted_count": pii_stats.get("total", 0)},
-        commit=False
+        event_data={
+            "file_ext": bundle["ext"],
+            "has_playbook": bool(playbook_rules),
+            "audited_for": audited_for_clean,
+            "pii_redacted_count": pii_stats.get("total", 0),
+            "supporting_docs_count": len(sanitized_supporting),
+        },
+        commit=False,
     ):
         agent_output = await analyze_contract_risk_async(
             contract_text=sanitized_text,
             playbook_rules=playbook_rules,
             audited_for=audited_for_clean,
             language=lang_clean,
+            deal_preferences=parsed_prefs,
+            supporting_docs=sanitized_supporting,
+            progress_cb=progress_cb,
         )
 
     detected_risks = agent_output.get("detected_risks", [])
@@ -414,7 +578,6 @@ async def upload_and_audit(
         severity = str(risk.get("severity", "MODERATE")).upper()
         is_comp = severity in ["COMPLIANT"] or bool(risk.get("is_compliant", False))
 
-        # ✅ CANONICAL RISK LABELS — must match frontend normalizer
         if severity == "CRITICAL":
             risk_label = "CRITICAL"
         elif severity == "HIGH":
@@ -431,7 +594,7 @@ async def upload_and_audit(
             is_comp = True
 
         raw_c_num = str(risk.get("source_clause_number") or risk.get("clause_number") or idx).strip()
-        if not raw_c_num.startswith("§") and not raw_c_num.lower().startswith("clause"):
+        if not raw_c_num.startswith("§") and not raw_c_num.lower().startswith("clause") and "§" not in raw_c_num:
             clause_num_str = f"Clause {raw_c_num}"
         else:
             clause_num_str = raw_c_num
@@ -465,6 +628,7 @@ async def upload_and_audit(
             "statute_verified_label": risk.get("statute_verified_label", ""),
             "commercial_risk": risk_label,
             "negotiation_guidance": "" if is_comp else (risk.get("negotiation_guidance") or ""),
+            "counterparty_pushback": "" if is_comp else (risk.get("counterparty_pushback") or ""),
         })
 
     if not ui_clauses:
@@ -488,10 +652,14 @@ async def upload_and_audit(
             "is_statute_verified": False,
             "commercial_risk": "LOW",
             "negotiation_guidance": "",
+            "counterparty_pushback": "",
         })
 
     counts, risk_score, risk_enum, risk_grade_str, risk_factors = _calculate_metrics(ui_clauses, missing_provisions)
     pii_total = int(pii_stats.get("total", 0))
+    source_pages = extract_source_pages(sanitized_text)
+    doc_sha256 = bundle["document_sha256"]
+
     audit_metadata = {
         "engine_version": agent_output.get("engine_version", "3.0.0"),
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -499,20 +667,20 @@ async def upload_and_audit(
         "verified_citations_count": agent_output.get("verified_citations_count", 0),
         "llm_degraded": bool(agent_output.get("llm_degraded", False)),
         "language": lang_clean,
+        "document_sha256": doc_sha256,
+        "source_pages": source_pages,
     }
 
     contract = Contract(
         user_id=current_user.id,
         enterprise_id=current_user.enterprise_id if current_user.is_enterprise_user else None,
-        title=title or file.filename,
-        original_filename=file.filename,
+        title=title or bundle["filename"],
+        original_filename=bundle["filename"],
         file_path=storage_path,
-        file_size_mb=round(len(file_bytes) / (1024 * 1024), 2),
-        file_mime_type=safe_content_type,
-        # ✅ Only auto-share to company vault for enterprise users
-        is_workspace_shared=bool(
-            current_user.is_enterprise_user and current_user.enterprise_id
-        )
+        file_size_mb=round(len(bundle["file_bytes"]) / (1024 * 1024), 2),
+        file_mime_type=bundle["safe_content_type"],
+        document_sha256=doc_sha256,
+        is_workspace_shared=bool(current_user.is_enterprise_user and current_user.enterprise_id),
     )
     db.add(contract)
     await db.flush()
@@ -542,46 +710,291 @@ async def upload_and_audit(
     )
     db.add(memo)
 
-    # ✅ METRICS: Track Audit Quality (Risk Score & Counts)
     await track_event(
         db, "audit_quality",
         user_id=current_user.id,
         event_data={
             "risk_score": risk_score,
             "high_risk_count": counts["high_risk"],
-            "overall_risk": risk_enum.value
+            "overall_risk": risk_enum.value,
         },
-        commit=False
+        commit=False,
     )
 
     await db.commit()
     await db.refresh(contract)
     await db.refresh(memo)
 
-    return ContractMemoResponse(
-        memo_id=memo.id,
-        contract_id=contract.id,
-        title=contract.title,
-        overall_risk=memo.overall_risk,
-        risk_grade=risk_grade_str,
-        risk_score=memo.risk_score,
-        executive_summary=memo.executive_summary,
-        executive_decision=executive_decision,
-        risk_factors=risk_factors,
+    _store_ephemeral_pii_map(current_user.id, contract.id, token_map)
+
+    return _build_memo_response(
+        contract=contract,
+        memo=memo,
         counts=counts,
-        clauses=[ClauseAnalysisItem(**c) for c in memo.clauses_analysis],
-        missing_provisions=missing_provisions,
-        domain=memo.domain,
-        domain_name=memo.domain_name,
-        party_a=memo.party_a,
-        party_b=memo.party_b,
-        deal_metadata=deal_metadata,
-        audit_metadata=audit_metadata,
-        audited_for=audited_for_clean,
-        stamp_duty_advisory=stamp_duty_advisory,
-        hitl_status=memo.hitl_status,
-        pii_redactions_count=pii_total,
-        language=lang_clean,
+        risk_grade_str=risk_grade_str,
+        risk_factors=risk_factors,
+    )
+
+
+# ──────────────────────────────────────────────────────────
+# ENDPOINTS
+# ──────────────────────────────────────────────────────────
+
+@router.post("/upload", response_model=ContractMemoResponse)
+async def upload_and_audit(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+    audited_for: Optional[str] = Form("CLIENT"),
+    language: Optional[str] = Form("en"),
+    deal_preferences: Optional[str] = Form(None),
+    supporting_files: List[UploadFile] = File(default=[]),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    bundle = await _prepare_upload_bundle(file, supporting_files)
+
+    cost = get_audit_cost(current_user.role)
+    await check_and_deduct_credits(
+        user=current_user,
+        db=db,
+        cost=cost,
+        tx_type=CreditTxType.CONTRACT_AUDIT,
+        description=f"AI Audit: {bundle['filename'][:30]}",
+        commit=False,
+    )
+
+    return await _execute_contract_audit(
+        db=db,
+        current_user=current_user,
+        bundle=bundle,
+        title=title,
+        audited_for=audited_for,
+        language=language,
+        deal_preferences=deal_preferences,
+    )
+
+
+@router.post("/upload-async", status_code=status.HTTP_202_ACCEPTED)
+async def upload_and_audit_async(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+    audited_for: Optional[str] = Form("CLIENT"),
+    language: Optional[str] = Form("en"),
+    deal_preferences: Optional[str] = Form(None),
+    supporting_files: List[UploadFile] = File(default=[]),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Non-blocking contract audit endpoint for heavy PDFs / OCR scans.
+    Returns a `job_id` immediately and streams real-time stages via `/jobs/{job_id}` or `/jobs/{job_id}/stream`.
+    """
+    _prune_audit_jobs()
+    bundle = await _prepare_upload_bundle(file, supporting_files)
+
+    cost = get_audit_cost(current_user.role)
+    await check_and_deduct_credits(
+        user=current_user,
+        db=db,
+        cost=cost,
+        tx_type=CreditTxType.CONTRACT_AUDIT,
+        description=f"AI Audit: {bundle['filename'][:30]}",
+        commit=True,
+    )
+
+    job_id = uuid.uuid4().hex
+    _AUDIT_JOBS[job_id] = {
+        "job_id": job_id,
+        "user_id": current_user.id,
+        "status": "PROCESSING",
+        "stage": "EXTRACTING_TEXT",
+        "stage_label": _STAGE_LABELS["EXTRACTING_TEXT"],
+        "progress_pct": 15,
+        "detail": f"Extracted {len(bundle['raw_text']):,} characters from {bundle['filename']}",
+        "contract_id": None,
+        "result": None,
+        "error": None,
+        "expires_at": time.time() + _AUDIT_JOB_TTL_S,
+    }
+
+    async def _progress_cb(stage: str, pct: int, detail: str) -> None:
+        job = _AUDIT_JOBS.get(job_id)
+        if job:
+            job["stage"] = stage
+            job["stage_label"] = _STAGE_LABELS.get(stage, stage)
+            job["progress_pct"] = pct
+            job["detail"] = detail
+
+    user_id_val = current_user.id
+    enterprise_id_val = current_user.enterprise_id if current_user.is_enterprise_user else None
+
+    async def _worker() -> None:
+        try:
+            async with AsyncSessionLocal() as bg_db:
+                bg_user = await bg_db.scalar(select(User).where(User.id == user_id_val))
+                if not bg_user:
+                    raise RuntimeError("User session no longer exists.")
+                res = await _execute_contract_audit(
+                    db=bg_db,
+                    current_user=bg_user,
+                    bundle=bundle,
+                    title=title,
+                    audited_for=audited_for,
+                    language=language,
+                    deal_preferences=deal_preferences,
+                    progress_cb=_progress_cb,
+                )
+                job = _AUDIT_JOBS.get(job_id)
+                if job:
+                    job["status"] = "COMPLETED"
+                    job["stage"] = "COMPLETED"
+                    job["stage_label"] = _STAGE_LABELS["COMPLETED"]
+                    job["progress_pct"] = 100
+                    job["detail"] = "Audit report ready."
+                    job["contract_id"] = res.contract_id
+                    job["result"] = res.model_dump(mode="json")
+        except Exception as exc:
+            logger.error(f"[ContractJob {job_id}] Background audit failed: {exc}", exc_info=True)
+            try:
+                async with AsyncSessionLocal() as ref_db:
+                    bg_user = await ref_db.scalar(select(User).where(User.id == user_id_val))
+                    if bg_user and cost > 0:
+                        await refund_credits(
+                            db=ref_db,
+                            user=bg_user,
+                            amount=cost,
+                            reason=f"Refund for failed async audit job {job_id[:8]}",
+                            reference_id=job_id,
+                            enterprise_id=enterprise_id_val,
+                            commit=True,
+                        )
+            except Exception as ref_exc:
+                logger.error(f"[ContractJob {job_id}] Auto-refund error: {ref_exc}")
+
+            job = _AUDIT_JOBS.get(job_id)
+            if job:
+                job["status"] = "FAILED"
+                job["stage"] = "FAILED"
+                job["stage_label"] = _STAGE_LABELS["FAILED"]
+                job["error"] = str(exc)[:300]
+
+    asyncio.create_task(_worker())
+
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={
+            "job_id": job_id,
+            "status": "PROCESSING",
+            "stage": "EXTRACTING_TEXT",
+            "stage_label": _STAGE_LABELS["EXTRACTING_TEXT"],
+            "progress_pct": 15,
+        },
+    )
+
+
+@router.get("/jobs/{job_id}")
+async def get_audit_job_status(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    job = _AUDIT_JOBS.get(job_id)
+    if not job or job.get("user_id") != current_user.id:
+        raise HTTPException(404, "Audit job not found or expired.")
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "stage": job["stage"],
+        "stage_label": job["stage_label"],
+        "progress_pct": job["progress_pct"],
+        "detail": job["detail"],
+        "contract_id": job["contract_id"],
+        "result": job["result"],
+        "error": job["error"],
+    }
+
+
+@router.get("/jobs/{job_id}/stream")
+async def stream_audit_job_status(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    job = _AUDIT_JOBS.get(job_id)
+    if not job or job.get("user_id") != current_user.id:
+        raise HTTPException(404, "Audit job not found or expired.")
+
+    async def _event_gen():
+        last_payload = None
+        for _ in range(360):  # up to 180s at 0.5s intervals
+            cur = _AUDIT_JOBS.get(job_id)
+            if not cur:
+                yield f"event: failed\ndata: {json.dumps({'error': 'Job expired'})}\n\n"
+                return
+            snapshot = {
+                "job_id": cur["job_id"],
+                "status": cur["status"],
+                "stage": cur["stage"],
+                "stage_label": cur["stage_label"],
+                "progress_pct": cur["progress_pct"],
+                "detail": cur["detail"],
+                "contract_id": cur["contract_id"],
+                "error": cur["error"],
+            }
+            if snapshot != last_payload:
+                last_payload = snapshot
+                yield f"event: progress\ndata: {json.dumps(snapshot)}\n\n"
+            if cur["status"] == "COMPLETED":
+                yield f"event: completed\ndata: {json.dumps({'contract_id': cur['contract_id'], 'result': cur['result']})}\n\n"
+                return
+            if cur["status"] == "FAILED":
+                yield f"event: failed\ndata: {json.dumps({'error': cur['error'] or 'Audit failed'})}\n\n"
+                return
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(_event_gen(), media_type="text/event-stream")
+
+
+@router.get("/shared/{token}", response_model=ContractMemoResponse)
+async def get_shared_contract_report(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Read-only expiring verification report endpoint.
+    Returns sanitized audit findings, citations, and SHA-256 integrity hash without user-private notes.
+    """
+    contract_id = verify_share_token(token)
+    if not contract_id:
+        raise HTTPException(404, "Shared report link is invalid or has expired.")
+
+    row = (
+        await db.execute(
+            select(Contract, ContractMemo)
+            .join(ContractMemo, Contract.id == ContractMemo.contract_id)
+            .where(Contract.id == contract_id, Contract.deleted_at == None)
+        )
+    ).first()
+    if not row:
+        raise HTTPException(404, "Shared contract report not found.")
+
+    contract, memo = row
+    lawyer_name: Optional[str] = None
+    if memo.lawyer_id:
+        lp = await db.scalar(select(LawyerProfile).where(LawyerProfile.id == memo.lawyer_id))
+        if lp:
+            lu = await db.scalar(select(User).where(User.id == lp.user_id))
+            if lu:
+                lawyer_name = lu.full_name
+
+    saved_clauses = memo.clauses_analysis or []
+    counts, _, _, _, fallback_factors = _calculate_metrics(saved_clauses, memo.missing_provisions or [])
+    return _build_memo_response(
+        contract=contract,
+        memo=memo,
+        counts=counts,
+        risk_grade_str=memo.overall_risk.value,
+        risk_factors=memo.risk_factors if memo.risk_factors else fallback_factors,
+        lawyer_name=lawyer_name,
+        include_lawyer_notes=False,
     )
 
 
@@ -878,38 +1291,52 @@ async def get_contract_detail(
 
     saved_clauses = memo.clauses_analysis or []
     counts, _, _, _, fallback_factors = _calculate_metrics(saved_clauses, memo.missing_provisions or [])
-    audit_meta = memo.audit_metadata or {}
 
-    return ContractMemoResponse(
-        memo_id=memo.id,
-        contract_id=contract.id,
-        title=contract.title,
-        overall_risk=memo.overall_risk,
-        risk_grade=memo.overall_risk.value,
-        risk_score=memo.risk_score,
-        executive_summary=memo.executive_summary or "",
-        executive_decision=memo.executive_decision or {},
-        risk_factors=memo.risk_factors if memo.risk_factors else fallback_factors,
+    return _build_memo_response(
+        contract=contract,
+        memo=memo,
         counts=counts,
-        clauses=[ClauseAnalysisItem(**c) for c in saved_clauses],
-        missing_provisions=memo.missing_provisions or [],
-        domain=memo.domain,
-        domain_name=memo.domain_name,
-        party_a=memo.party_a,
-        party_b=memo.party_b,
-        deal_metadata=memo.deal_metadata or {},
-        audit_metadata=audit_meta,
-        audited_for=memo.audited_for or "CLIENT",
-        stamp_duty_advisory=memo.stamp_duty_advisory,
-        hitl_status=memo.hitl_status,
+        risk_grade_str=memo.overall_risk.value,
+        risk_factors=memo.risk_factors if memo.risk_factors else fallback_factors,
         lawyer_name=lawyer_name,
-        lawyer_notes=memo.lawyer_notes,
-        lawyer_signature=memo.lawyer_signature,
-        lawyer_verified_at=memo.lawyer_verified_at,
-        completed_at=memo.completed_at,
-        pii_redactions_count=memo.pii_redactions_count or 0,
-        language=audit_meta.get("language", "en"),
     )
+
+
+@router.post("/{contract_id}/share")
+async def create_contract_share_link(
+    contract_id: int,
+    expires_hours: int = 168,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Creates an expiring read-only verification link for a contract audit."""
+    row = (
+        await db.execute(
+            select(Contract, ContractMemo)
+            .join(ContractMemo, Contract.id == ContractMemo.contract_id)
+            .where(Contract.id == contract_id, Contract.deleted_at == None)
+        )
+    ).first()
+    if not row:
+        raise HTTPException(404, "Contract not found.")
+    contract, _ = row
+
+    is_owner = contract.user_id == current_user.id
+    is_same_enterprise = (
+        current_user.enterprise_id is not None
+        and contract.enterprise_id == current_user.enterprise_id
+        and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
+    )
+    if not (is_owner or is_same_enterprise or current_user.role == UserRole.ADMIN):
+        raise HTTPException(403, "Access denied.")
+
+    share_info = create_share_token(contract.id, expires_hours=expires_hours)
+    return {
+        "contract_id": contract.id,
+        "token": share_info["token"],
+        "share_path": f"/shared/{share_info['token']}",
+        "expires_at": datetime.fromtimestamp(share_info["expires_at"], tz=timezone.utc).isoformat(),
+    }
 
 
 # ──────────────────────────────────────────────────────────
@@ -970,6 +1397,10 @@ async def download_contract_redline_docx(
             if lawyer_user:
                 lawyer_name = lawyer_user.full_name
 
+    token_map = _get_ephemeral_pii_map(current_user.id, contract.id) if is_owner else None
+    audit_meta = memo.audit_metadata or {}
+    doc_sha256 = getattr(contract, "document_sha256", None) or audit_meta.get("document_sha256")
+
     docx_buffer = build_redlined_docx(
         title=contract.title or "Contract",
         overall_risk=memo.overall_risk.value if hasattr(memo.overall_risk, "value") else str(memo.overall_risk),
@@ -984,6 +1415,8 @@ async def download_contract_redline_docx(
         lawyer_name=lawyer_name,
         lawyer_notes=memo.lawyer_notes,
         is_lawyer_verified=bool(memo.hitl_status == HITLStatus.COMPLETED or memo.signed_contract_path),
+        document_sha256=doc_sha256,
+        token_map=token_map,
     )
 
     clean_filename = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', contract.title or "contract")

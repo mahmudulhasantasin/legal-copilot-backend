@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import re
-from typing import TypedDict, List, Dict, Any, Optional
+from typing import TypedDict, List, Dict, Any, Optional, Callable, Awaitable
 
 from app.agents.nodes import (
     retrieve_statutes_node,
@@ -21,6 +21,10 @@ from app.services.clause_segmenter import (
 from app.services.contract_checks import (
     resolve_bdlaws_act_url,
     run_deterministic_bd_checks,
+)
+from app.services.contract_enhancements import (
+    extract_deadlines_timeline,
+    run_deal_preference_checks,
 )
 from app.services.verifier import verifier
 
@@ -127,6 +131,7 @@ def _ground_flagged_quotes(
             risk["recommendation"] = ""
             risk["fallback_position"] = ""
             risk["negotiation_guidance"] = ""
+            risk["counterparty_pushback"] = ""
             risk["redline_mode"] = "NONE"
 
     return risks
@@ -519,25 +524,37 @@ async def analyze_contract_risk_async(
     playbook_rules: Optional[List[Dict[str, Any]]] = None,
     audited_for: str = "CLIENT",
     language: str = "en",
+    deal_preferences: Optional[Dict[str, Any]] = None,
+    supporting_docs: Optional[List[Dict[str, str]]] = None,
+    progress_cb: Optional[Callable[[str, int, str], Awaitable[None]]] = None,
 ) -> Dict[str, Any]:
     """
     Evidence-first contract audit pipeline:
       1. Structural AST clause extraction (retaining clause #, title, and PDF page #)
-      2. Domain classification, Deal Metadata extraction, & Mandatory Gap analysis
+      2. Domain classification, Deal Metadata + Deadline Timeline, & Mandatory Gap analysis
       3. Multi-domain + dynamic statutory RAG retrieval from Qdrant
-      4. Deterministic Bangladesh statutory & tax rule checks
-      5. Perspective-aware multi-finding LLM audit + whole-contract cross-clause pass
+      4. Deterministic Bangladesh statutory, tax & deal-preference rule checks
+      5. Perspective-aware multi-finding LLM audit + multi-document cross-clause pass
       6. Real-time citation verification + verbatim statute_text & bdlaws Act link attachment
       7. Quote grounding (withholding redlines on unverified quotes) & clause coverage
       8. Structured Executive Decision synthesis + Stamp Duty advisory
     """
+    async def _report(stage: str, pct: int, detail: str) -> None:
+        if progress_cb is not None:
+            try:
+                await progress_cb(stage, pct, detail)
+            except Exception:
+                pass
+
     rules = playbook_rules or []
+    prefs = deal_preferences or {}
     raw_limited = contract_text[:MAX_CONTRACT_CHARS]
     clean_text = strip_page_markers(raw_limited)
     audited_for_clean = audited_for.upper() if audited_for else "CLIENT"
     lang_clean = "bn" if str(language or "").lower().startswith("bn") else "en"
 
     # Step 1: Structural AST, Domain Classification & Deal Context
+    await _report("PARSING_CLAUSES", 35, "Segmenting contract clauses and extracting deal metadata...")
     classification = classify_contract_domain(clean_text)
     domain = classification["domain"]
     domain_name = classification["domain_name"]
@@ -550,6 +567,33 @@ async def analyze_contract_risk_async(
     )
 
     clauses_ast = extract_clauses_from_text(raw_limited)
+    for c in clauses_ast:
+        c.setdefault("source_doc", "Primary Contract")
+
+    # Append supporting bundle documents (SOW / Addendum / Offer Letter) as labelled clauses
+    bundle_names: List[str] = []
+    if supporting_docs:
+        remaining_budget = max(0, 12000)
+        for doc_item in supporting_docs[:3]:
+            doc_name = str(doc_item.get("filename") or "Supporting Document").strip()
+            doc_raw = str(doc_item.get("text") or "")[:remaining_budget]
+            if not doc_raw.strip():
+                continue
+            bundle_names.append(doc_name)
+            doc_clauses = extract_clauses_from_text(doc_raw)
+            for idx_s, sc in enumerate(doc_clauses, start=1):
+                orig_num = str(sc.get("source_clause_number") or idx_s).strip()
+                sc["source_clause_number"] = f"{doc_name} §{orig_num}"
+                sc["clause_title"] = f"[{doc_name}] {sc.get('clause_title') or f'Section {orig_num}'}"
+                sc["source_doc"] = doc_name
+                clauses_ast.append(sc)
+            remaining_budget = max(0, remaining_budget - len(doc_raw))
+
+    deadlines_timeline = extract_deadlines_timeline(clauses_ast, deal_metadata)
+    deal_metadata["deadlines_timeline"] = deadlines_timeline
+    if bundle_names:
+        deal_metadata["supporting_documents"] = bundle_names
+
     logger.info(f"[contract_graph] Parsed {len(clauses_ast)} clause(s). Domain: {domain_name}")
 
     # Step 2: Missing Mandatory Clause Gap Analysis & Stamp Duty Advisory
@@ -557,6 +601,7 @@ async def analyze_contract_risk_async(
     stamp_duty_advisory = generate_stamp_duty_advisory(domain, clean_text)
 
     # Step 3: Targeted Multi-Domain + Dynamic Statutory Retrieval
+    await _report("RETRIEVING_STATUTES", 50, "Matching clauses against Bangladesh statutory corpus...")
     try:
         statute_state = await retrieve_statutes_node({
             "contract_text": clean_text,
@@ -568,15 +613,22 @@ async def analyze_contract_risk_async(
         logger.error(f"[contract_graph] Statute retrieval failed: {exc}")
         retrieved_statutes = []
 
-    # Step 4a: Deterministic Bangladesh Statutory & Tax Rule Checks
+    # Step 4a: Deterministic Bangladesh Statutory, Tax & Deal-Preference Checks
     det_findings = run_deterministic_bd_checks(
         clauses_ast=clauses_ast,
         domain=domain,
         full_text=clean_text,
         audited_for=audited_for_clean,
     )
+    pref_findings = run_deal_preference_checks(
+        clauses_ast=clauses_ast,
+        full_text=clean_text,
+        prefs=prefs,
+    )
+    det_findings.extend(pref_findings)
 
     # Step 4b: Perspective-Aware Multi-Finding LLM Audit
+    await _report("ANALYZING_CLAUSES", 68, f"Analyzing {len(clauses_ast)} clauses and cross-clause conflicts...")
     all_detected_risks: List[Dict[str, Any]] = []
     overall_best_score = "LOW"
     llm_degraded = False
@@ -656,6 +708,7 @@ async def analyze_contract_risk_async(
     )
 
     # Step 6: Real-time Statutory Citation Verification + Statute Text & URL Attachment
+    await _report("VERIFYING_CITATIONS", 84, "Verifying statutory citations and grounding verbatim quotes...")
     verified_risks = await _verify_detected_statutes(unique_risks, retrieved_statutes)
 
     # Step 6b: Anti-hallucination quote grounding (withholds redline if quote unverified)
@@ -692,6 +745,7 @@ async def analyze_contract_risk_async(
             r["finding_id"] = ""
 
     # Step 7: Structured Executive Decision Synthesis
+    await _report("SYNTHESIZING_MEMO", 94, "Synthesizing executive decision and legal memorandum...")
     synth_res = await synthesize_summary_node(
         detected_risks=verified_risks,
         missing_provisions=missing_provisions,

@@ -124,6 +124,7 @@ async def lifespan(app: FastAPI):
                     "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS risk_factors JSON DEFAULT '[]';",
                     "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS audit_metadata JSON DEFAULT '{}';",
                     "ALTER TABLE contract_memos ADD COLUMN IF NOT EXISTS pii_redactions_count INTEGER DEFAULT 0;",
+                    "ALTER TABLE contracts ADD COLUMN IF NOT EXISTS document_sha256 VARCHAR(64);",
                     # ── System Config table (Instant Judge Mode) ──
                     "CREATE TABLE IF NOT EXISTS system_configs (id INTEGER PRIMARY KEY DEFAULT 1, instant_judge_mode BOOLEAN DEFAULT FALSE NOT NULL, fixed_judge_lawyer_id INTEGER REFERENCES lawyer_profiles(id) ON DELETE SET NULL, updated_at TIMESTAMPTZ DEFAULT NOW(), updated_by VARCHAR(120));",
                     "INSERT INTO system_configs (id, instant_judge_mode) SELECT 1, FALSE WHERE NOT EXISTS (SELECT 1 FROM system_configs WHERE id = 1);",

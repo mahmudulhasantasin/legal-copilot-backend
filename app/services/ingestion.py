@@ -571,3 +571,86 @@ def sanitize_pii(text: str) -> Tuple[str, dict]:
 
     stats["total"] = stats["emails"] + stats["phones"] + stats["nids"] + stats["financials"] + stats["parties"]
     return scrubbed, stats
+
+
+def sanitize_pii_reversible(text: str) -> Tuple[str, dict, Dict[str, str]]:
+    """
+    Reversible deterministic PII sanitizer for LLM/DB isolation.
+    Replaces sensitive values with indexed placeholders ([REDACTED_EMAIL_1], etc.)
+    and returns `(scrubbed_text, stats, token_map)` so local/owner exports can restore
+    original values without ever sending or persisting raw PII to LLMs or DB.
+    """
+    empty_stats = {"emails": 0, "phones": 0, "nids": 0, "financials": 0, "parties": 0, "total": 0}
+    if not text:
+        return text, empty_stats, {}
+
+    stats = dict(empty_stats)
+    token_map: Dict[str, str] = {}
+    value_to_token: Dict[str, str] = {}
+
+    def _register(kind: str, raw_val: str) -> str:
+        if raw_val in value_to_token:
+            return value_to_token[raw_val]
+        idx = len([t for t in token_map if f"_{prefix_map[kind]}_" in t]) + 1
+        token = f"[REDACTED_{prefix_map[kind]}_{idx}]"
+        value_to_token[raw_val] = token
+        token_map[token] = raw_val
+        return token
+
+    prefix_map = {
+        "emails": "EMAIL",
+        "phones": "PHONE",
+        "nids": "NID",
+        "financials": "FINANCIAL",
+        "parties": "PARTY",
+    }
+
+    def _replace_email(m):
+        val = m.group(0)
+        stats["emails"] += 1
+        return _register("emails", val)
+
+    def _replace_phone(m):
+        val = m.group(0)
+        if val in {"1872", "1860", "1881", "1898", "1908", "1925", "1939", "1961", "1983", "2006", "2018", "2023", "2026"}:
+            return val
+        stats["phones"] += 1
+        return _register("phones", val)
+
+    def _replace_nid(m):
+        val = m.group(0)
+        if val.startswith("1872") or val.startswith("2006000000"):
+            return val
+        stats["nids"] += 1
+        return _register("nids", val)
+
+    def _replace_financial(m):
+        val = m.group(0)
+        stats["financials"] += 1
+        return _register("financials", val)
+
+    scrubbed = _EMAIL_RE.sub(_replace_email, text)
+    scrubbed = _BD_PHONE_RE.sub(_replace_phone, scrubbed)
+    scrubbed = _NID_RE.sub(_replace_nid, scrubbed)
+    scrubbed = _FINANCIAL_CARD_RE.sub(_replace_financial, scrubbed)
+
+    for party in KNOWN_CONTRACT_PARTIES:
+        if party in scrubbed:
+            count = scrubbed.count(party)
+            stats["parties"] += count
+            token = _register("parties", party)
+            scrubbed = scrubbed.replace(party, token)
+
+    stats["total"] = stats["emails"] + stats["phones"] + stats["nids"] + stats["financials"] + stats["parties"]
+    return scrubbed, stats, token_map
+
+
+def restore_pii(text: str, token_map: Optional[Dict[str, str]]) -> str:
+    """Restores indexed PII placeholders back to their original values in memory."""
+    if not text or not token_map:
+        return text
+    restored = text
+    for token, original in token_map.items():
+        if token in restored:
+            restored = restored.replace(token, original)
+    return restored

@@ -18,6 +18,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
+from app.services.ingestion import restore_pii
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,10 +88,15 @@ def build_redlined_docx(
     lawyer_name: Optional[str] = None,
     lawyer_notes: Optional[str] = None,
     is_lawyer_verified: bool = False,
+    document_sha256: Optional[str] = None,
+    token_map: Optional[Dict[str, str]] = None,
 ) -> io.BytesIO:
     """
     Builds a chambers-grade Legal Audit & Redline Memorandum (.docx) in memory.
     """
+    def _unmask(val: Optional[str]) -> str:
+        return restore_pii(val or "", token_map) if token_map else (val or "")
+
     doc = docx.Document()
 
     for section in doc.sections:
@@ -122,15 +129,17 @@ def build_redlined_docx(
     meta_rows = [
         ("Contract Type", deal.get("domain_name") or "Commercial Agreement"),
         ("Prepared For (Perspective)", audited_for.upper()),
-        ("Party A", deal.get("party_a") or "First Party"),
-        ("Party B", deal.get("party_b") or "Second Party"),
+        ("Party A", _unmask(deal.get("party_a") or "First Party")),
+        ("Party B", _unmask(deal.get("party_b") or "Second Party")),
     ]
     if deal.get("contract_value"):
-        meta_rows.append(("Contract Value", str(deal["contract_value"])))
+        meta_rows.append(("Contract Value", _unmask(str(deal["contract_value"]))))
     if deal.get("tenure_or_timeline"):
-        meta_rows.append(("Term / Timeline", str(deal["tenure_or_timeline"])))
+        meta_rows.append(("Term / Timeline", _unmask(str(deal["tenure_or_timeline"]))))
     if deal.get("governing_law"):
-        meta_rows.append(("Governing Law", str(deal["governing_law"])))
+        meta_rows.append(("Governing Law", _unmask(str(deal["governing_law"]))))
+    if document_sha256:
+        meta_rows.append(("Document SHA-256", document_sha256))
 
     meta_table = doc.add_table(rows=len(meta_rows), cols=2)
     meta_table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -251,13 +260,13 @@ def build_redlined_docx(
         risk_level = str(cl.get("risk_level", "MODERATE")).upper()
         priority = str(cl.get("priority") or "SHOULD_FIX").replace("_", " ")
         headline = cl.get("issue_headline") or ""
-        original_text = str(cl.get("original_text") or "").strip()
-        redline = str(cl.get("proposed_safe_redline") or cl.get("redline_suggestion") or "").strip()
-        fallback = str(cl.get("fallback_position") or "").strip()
+        original_text = _unmask(str(cl.get("original_text") or "").strip())
+        redline = _unmask(str(cl.get("proposed_safe_redline") or cl.get("redline_suggestion") or "").strip())
+        fallback = _unmask(str(cl.get("fallback_position") or "").strip())
         statute = str(cl.get("statute_reference") or cl.get("statute_citation") or "").strip()
-        explanation = str(cl.get("legal_explanation") or "").strip()
-        impact = str(cl.get("commercial_impact") or "").strip()
-        guidance = str(cl.get("negotiation_guidance") or "").strip()
+        explanation = _unmask(str(cl.get("legal_explanation") or "").strip())
+        impact = _unmask(str(cl.get("commercial_impact") or "").strip())
+        guidance = _unmask(str(cl.get("negotiation_guidance") or "").strip())
 
         cl_head = doc.add_paragraph()
         cl_head.paragraph_format.space_before = Pt(10)
