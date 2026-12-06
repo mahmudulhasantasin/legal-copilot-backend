@@ -19,11 +19,13 @@ from app.api.payments import (
     _normalize_bd_phone,
     initiate_payment,
     list_available_packages,
+    sslcommerz_fail_callback,
+    sslcommerz_success_callback,
 )
 from app.core.database import Base
 from app.core.tier_limits import LAWYER_MONTHLY_FREE_CHAT_CREDITS
 from app.core.security import CreditError, check_and_deduct_credits
-from app.models.audit import AuditLog, Payment, PaymentPurpose
+from app.models.audit import AuditLog, Payment, PaymentMethod, PaymentPurpose, PaymentStatus
 from app.models.lawyer import LawyerProfile, LawyerStatus
 from app.models.playbook import (
     CreditPackage,
@@ -32,7 +34,9 @@ from app.models.playbook import (
     EnterpriseStatus,
 )
 from app.models.user import CreditTransaction, User, UserRole
+from app.services.payment_fulfillment import verify_sslcommerz_and_fulfill
 from app.services.sslcommerz import (
+    SSLCommerzGatewayError,
     _sanitize_ssl_email,
     _sanitize_ssl_phone,
     _sanitize_ssl_text,
@@ -293,3 +297,100 @@ async def test_lawyer_credit_deduction_priority(async_db: AsyncSession):
     # 4. Over total available -> CreditError
     with pytest.raises(CreditError):
         await check_and_deduct_credits(lawyer, async_db, cost=10, tx_type="CHAT_QUERY")
+
+
+async def test_verify_sslcommerz_query_error_returns_unreachable(async_db: AsyncSession, monkeypatch):
+    user = User(
+        full_name="Callback User",
+        email="cb@example.com",
+        phone="01733333333",
+        hashed_password="x",
+        role=UserRole.GENERAL,
+        is_active=True,
+        is_verified=True,
+    )
+    async_db.add(user)
+    await async_db.flush()
+
+    payment = Payment(
+        user_id=user.id,
+        amount_bdt=Decimal("299.00"),
+        credits_to_grant=100,
+        bonus_credits=10,
+        method=PaymentMethod.SSLCOMMERZ,
+        purpose=PaymentPurpose.CREDIT_TOPUP,
+        reference_code="PAY-ERR00001",
+        status=PaymentStatus.PENDING,
+    )
+    async_db.add(payment)
+    await async_db.commit()
+
+    async def boom_query(_tran_id: str):
+        raise SSLCommerzGatewayError("timeout")
+
+    monkeypatch.setattr(sslcommerz_service, "query_by_tran_id", boom_query)
+
+    ok, found, code = await verify_sslcommerz_and_fulfill(
+        async_db,
+        tran_id="PAY-ERR00001",
+        val_id="",
+        verify_signature=False,
+    )
+    assert ok is False
+    assert found is not None and found.id == payment.id
+    assert code == "validation_unreachable"
+
+
+async def test_sslcommerz_callbacks_redirect_cleanly_on_errors(monkeypatch):
+    from starlette.requests import Request
+    import app.api.payments as payments_api
+
+    def make_request(path: str, query: str) -> Request:
+        return Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": path,
+                "query_string": query.encode("utf-8"),
+                "headers": [],
+            }
+        )
+
+    class DummyDB:
+        async def rollback(self):
+            return None
+
+    async def raise_gateway(*args, **kwargs):
+        raise SSLCommerzGatewayError("gateway down")
+
+    monkeypatch.setattr(payments_api, "verify_sslcommerz_and_fulfill", raise_gateway)
+    resp1 = await sslcommerz_success_callback(
+        make_request("/api/payments/sslcommerz/success", "tran_id=PAY-123&val_id=V1"),
+        db=DummyDB(),
+    )
+    assert resp1.status_code == 303
+    assert "payment=failed" in resp1.headers["location"]
+    assert "reason=validation_unreachable" in resp1.headers["location"]
+
+    async def raise_conflict(*args, **kwargs):
+        raise HTTPException(409, "val_id conflict")
+
+    monkeypatch.setattr(payments_api, "verify_sslcommerz_and_fulfill", raise_conflict)
+    resp2 = await sslcommerz_success_callback(
+        make_request("/api/payments/sslcommerz/success", "tran_id=PAY-123&val_id=V1"),
+        db=DummyDB(),
+    )
+    assert resp2.status_code == 303
+    assert "payment=failed" in resp2.headers["location"]
+    assert "reason=callback_rejected" in resp2.headers["location"]
+
+    async def raise_db(*args, **kwargs):
+        raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr(payments_api, "mark_payment_terminal_state", raise_db)
+    resp3 = await sslcommerz_fail_callback(
+        make_request("/api/payments/sslcommerz/fail", "tran_id=PAY-123"),
+        db=DummyDB(),
+    )
+    assert resp3.status_code == 303
+    assert "payment=failed" in resp3.headers["location"]

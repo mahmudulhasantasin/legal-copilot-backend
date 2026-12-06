@@ -519,13 +519,24 @@ async def sslcommerz_success_callback(
     val_id = str(data.get("val_id") or "").strip()
     frontend_base = settings.FRONTEND_URL.rstrip("/")
 
-    success, payment, code = await verify_sslcommerz_and_fulfill(
-        db,
-        tran_id=tran_id,
-        val_id=val_id,
-        raw_callback=data,
-        verify_signature=True,
-    )
+    try:
+        success, payment, code = await verify_sslcommerz_and_fulfill(
+            db,
+            tran_id=tran_id,
+            val_id=val_id,
+            raw_callback=data,
+            verify_signature=True,
+        )
+    except SSLCommerzGatewayError as exc:
+        logger.warning(f"[SSLCommerz] Success callback gateway error for tran_id={tran_id}: {exc}")
+        success, payment, code = False, None, "validation_unreachable"
+    except HTTPException as exc:
+        logger.warning(
+            f"[SSLCommerz] Success callback rejected for tran_id={tran_id}: "
+            f"{exc.status_code} {exc.detail}"
+        )
+        await db.rollback()
+        success, payment, code = False, None, "callback_rejected"
 
     if success and payment:
         redirect_url = (
@@ -556,15 +567,19 @@ async def sslcommerz_fail_callback(
     gateway_status = str(data.get("status") or "FAILED").strip()
 
     if tran_id:
-        await mark_payment_terminal_state(
-            db,
-            reference_code=tran_id,
-            target_status=PaymentStatus.FAILED,
-            reason=reason,
-            gateway_status=gateway_status,
-            raw_payload=data,
-        )
-        await db.commit()
+        try:
+            await mark_payment_terminal_state(
+                db,
+                reference_code=tran_id,
+                target_status=PaymentStatus.FAILED,
+                reason=reason,
+                gateway_status=gateway_status,
+                raw_payload=data,
+            )
+            await db.commit()
+        except Exception as exc:
+            logger.warning(f"[SSLCommerz] Failed to persist fail callback for {tran_id}: {exc}")
+            await db.rollback()
 
     frontend_base = settings.FRONTEND_URL.rstrip("/")
     redirect_url = f"{frontend_base}/pricing?payment=failed&ref={quote(tran_id)}&reason=gateway_failed"
@@ -581,15 +596,19 @@ async def sslcommerz_cancel_callback(
     tran_id = str(data.get("tran_id") or "").strip()
 
     if tran_id:
-        await mark_payment_terminal_state(
-            db,
-            reference_code=tran_id,
-            target_status=PaymentStatus.CANCELLED,
-            reason="Cancelled by user on SSLCommerz checkout",
-            gateway_status=str(data.get("status") or "CANCELLED"),
-            raw_payload=data,
-        )
-        await db.commit()
+        try:
+            await mark_payment_terminal_state(
+                db,
+                reference_code=tran_id,
+                target_status=PaymentStatus.CANCELLED,
+                reason="Cancelled by user on SSLCommerz checkout",
+                gateway_status=str(data.get("status") or "CANCELLED"),
+                raw_payload=data,
+            )
+            await db.commit()
+        except Exception as exc:
+            logger.warning(f"[SSLCommerz] Failed to persist cancel callback for {tran_id}: {exc}")
+            await db.rollback()
 
     frontend_base = settings.FRONTEND_URL.rstrip("/")
     redirect_url = f"{frontend_base}/pricing?payment=cancelled&ref={quote(tran_id)}"

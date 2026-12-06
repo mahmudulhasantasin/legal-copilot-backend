@@ -289,7 +289,11 @@ async def verify_sslcommerz_and_fulfill(
 
     resolved_val_id = (val_id or "").strip()
     if not resolved_val_id:
-        queried = await sslcommerz_service.query_by_tran_id(payment.reference_code)
+        try:
+            queried = await sslcommerz_service.query_by_tran_id(payment.reference_code)
+        except SSLCommerzGatewayError as exc:
+            logger.error(f"[SSLCommerz] Transaction query failed for {clean_tran_id}: {exc}")
+            return False, payment, "validation_unreachable"
         if queried:
             q_status = str(queried.get("status", "")).upper()
             if q_status in ("VALID", "VALIDATED") and queried.get("val_id"):
