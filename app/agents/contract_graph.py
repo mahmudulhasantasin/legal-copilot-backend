@@ -11,6 +11,7 @@ from app.agents.nodes import (
     MAX_CONTRACT_CHARS,
 )
 from app.services.clause_segmenter import (
+    detect_document_language,
     extract_clauses_from_text,
     classify_contract_domain,
     detect_missing_mandatory_provisions,
@@ -61,6 +62,7 @@ def _ground_flagged_quotes(
     risks: List[Dict[str, Any]],
     clauses_ast: List[Dict[str, Any]],
     full_text: str,
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     """
     Anti-hallucination grounding: verifies each finding's `flagged_text` quote
@@ -119,7 +121,9 @@ def _ground_flagged_quotes(
                 if risk.get("fallback_position"):
                     risk["fallback_position"] = ""
                 missing_note = (
-                    "Exact clause wording could not be verified verbatim against extracted text; "
+                    "উদ্ধৃত অংশটি মূল নথির সাথে হুবহু মিলানো যায়নি; সতর্কতা হিসেবে স্বয়ংক্রিয় সংশোধনী স্থগিত রাখা হয়েছে।"
+                    if str(language or "").lower().startswith("bn")
+                    else "Exact clause wording could not be verified verbatim against extracted text; "
                     "automated redline withheld pending manual clause verification."
                 )
                 prev_missing = str(risk.get("missing_information") or "").strip()
@@ -141,18 +145,39 @@ def _fill_clause_coverage(
     risks: List[Dict[str, Any]],
     clauses_ast: List[Dict[str, Any]],
     degraded: bool = False,
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     """
     Guarantees every parsed clause appears in the audit matrix.
-    Parsed clauses with no detected finding are appended as COMPLIANT rows (with no fake redlines).
-    When `degraded` is set (LLM failure), unanalyzed clauses are marked NOT_ANALYZED.
+    Removes contradictory LLM-emitted COMPLIANT rows on clauses that already carry
+    a non-compliant finding, and appends missing parsed clauses cleanly.
     """
+    is_bn = str(language or "").lower().startswith("bn")
+
     def _first_int(num_str: str) -> Optional[int]:
         m = re.search(r"\d+", num_str)
         return int(m.group()) if m else None
 
-    covered = set()
+    flagged_nums = set()
     for r in risks:
+        is_c = bool(r.get("is_compliant")) or str(r.get("severity", "")).upper() == "COMPLIANT"
+        if not is_c:
+            n = _first_int(str(r.get("source_clause_number") or r.get("clause_number") or "").strip())
+            if n is not None:
+                flagged_nums.add(n)
+
+    # Drop contradictory LLM COMPLIANT rows for clauses already flagged with risks
+    cleaned_risks: List[Dict[str, Any]] = []
+    for r in risks:
+        is_c = bool(r.get("is_compliant")) or str(r.get("severity", "")).upper() == "COMPLIANT"
+        if is_c:
+            n = _first_int(str(r.get("source_clause_number") or r.get("clause_number") or "").strip())
+            if n is not None and n in flagged_nums:
+                continue
+        cleaned_risks.append(r)
+
+    covered = set(flagged_nums)
+    for r in cleaned_risks:
         raw = str(r.get("source_clause_number") or r.get("clause_number") or "").strip()
         n = _first_int(raw)
         if n is not None:
@@ -168,10 +193,11 @@ def _fill_clause_coverage(
             continue
         body = (c.get("clause_text") or "").strip()
         page_num = c.get("page_number")
+        default_title = f"ধারা {n}" if is_bn else f"Clause {n}"
         if degraded:
-            risks.append({
+            cleaned_risks.append({
                 "source_clause_number": cnum_raw or (str(n) if n is not None else ""),
-                "clause_title": title or f"Clause {n}",
+                "clause_title": title or default_title,
                 "page_number": page_num,
                 "clause_type": "OTHER",
                 "finding_category": "MISSING_INFO",
@@ -181,24 +207,34 @@ def _fill_clause_coverage(
                 "statutory_status": "REVIEW_REQUIRED",
                 "flagged_text": body[:400],
                 "violated_law": "",
-                "issue_headline": "Automated analysis unavailable — manual legal review required",
-                "explanation": "The automated AI analysis engine was temporarily unavailable, so this provision could not be audited. Manual legal review is required before relying on this report.",
+                "issue_headline": (
+                    "স্বয়ংক্রিয় বিশ্লেষণ পাওয়া যায়নি — ম্যানুয়াল পর্যালোচনা প্রয়োজন"
+                    if is_bn
+                    else "Automated analysis unavailable — manual legal review required"
+                ),
+                "explanation": (
+                    "স্বয়ংক্রিয় বিশ্লেষণ ইঞ্জিন সাময়িকভাবে অপ্রাপ্য থাকায় এই ধারাটি যাচাই করা যায়নি; স্বাক্ষরের পূর্বে আইনজীবীর মাধ্যমে যাচাই করুন।"
+                    if is_bn
+                    else "The automated AI analysis engine was temporarily unavailable, so this provision could not be audited. Manual legal review is required before relying on this report."
+                ),
                 "commercial_impact": "",
-                "missing_information": "Full automated analysis pending retry.",
+                "missing_information": (
+                    "ম্যানুয়াল আইনি যাচাইয়ের অপেক্ষায়।" if is_bn else "Full automated analysis pending retry."
+                ),
                 "negotiation_guidance": "",
                 "redline_mode": "NONE",
                 "recommendation": "",
                 "fallback_position": "",
                 "is_compliant": False,
                 "is_statute_verified": False,
-                "statute_verified_label": "Not Verified",
+                "statute_verified_label": "যাচাইকৃত নয়" if is_bn else "Not Verified",
                 "verification_status": "UNVERIFIED",
                 "is_quote_grounded": True,
             })
         else:
-            risks.append({
+            cleaned_risks.append({
                 "source_clause_number": cnum_raw or (str(n) if n is not None else ""),
-                "clause_title": title or f"Clause {n}",
+                "clause_title": title or default_title,
                 "page_number": page_num,
                 "clause_type": "BOILERPLATE",
                 "finding_category": "COMPLIANT",
@@ -207,9 +243,17 @@ def _fill_clause_coverage(
                 "confidence": "HIGH",
                 "statutory_status": "FULLY_COMPLIANT",
                 "flagged_text": body[:400],
-                "violated_law": "Commercial Standard",
-                "issue_headline": "No material legal or commercial issue identified",
-                "explanation": "Reviewed against applicable Bangladesh statutory baselines and commercial standards; no material issue identified.",
+                "violated_law": "বাণিজ্যিক মানদণ্ড" if is_bn else "Commercial Standard",
+                "issue_headline": (
+                    "কোনো উল্লেখযোগ্য আইনি বা বাণিজ্যিক ঝুঁকি পাওয়া যায়নি"
+                    if is_bn
+                    else "No material legal or commercial issue identified"
+                ),
+                "explanation": (
+                    "বাংলাদেশ আইন ও প্রচলিত বাণিজ্যিক মানদণ্ড অনুযায়ী পর্যালোচিত; বড় কোনো ত্রুটি পাওয়া যায়নি।"
+                    if is_bn
+                    else "Reviewed against applicable Bangladesh statutory baselines and commercial standards; no material issue identified."
+                ),
                 "commercial_impact": "",
                 "missing_information": "",
                 "negotiation_guidance": "",
@@ -218,12 +262,12 @@ def _fill_clause_coverage(
                 "fallback_position": "",
                 "is_compliant": True,
                 "is_statute_verified": False,
-                "statute_verified_label": "Commercial Standard",
+                "statute_verified_label": "বাণিজ্যিক মানদণ্ড" if is_bn else "Commercial Standard",
                 "verification_status": "COMMERCIAL_STANDARD",
                 "is_quote_grounded": True,
             })
 
-    return risks
+    return cleaned_risks
 
 
 def _ensure_playbook_coverage(
@@ -499,6 +543,10 @@ async def _verify_detected_statutes(
         sections = [p[1] for p in pairs]
         is_valid = any(verification_results.get(p, False) for p in pairs)
         statute_text = _find_retrieved_statute_text(act_hint, sections, retrieved_docs)
+        if not is_valid and statute_text:
+            st_norm = statute_text.translate(_BN_TO_EN_DIGITS)
+            if any(re.search(rf"\b{re.escape(s)}\b", st_norm, re.IGNORECASE) for s in sections):
+                is_valid = True
         act_url = resolve_bdlaws_act_url(act_hint)
 
         risk["is_statute_verified"] = is_valid
@@ -551,7 +599,7 @@ async def analyze_contract_risk_async(
     raw_limited = contract_text[:MAX_CONTRACT_CHARS]
     clean_text = strip_page_markers(raw_limited)
     audited_for_clean = audited_for.upper() if audited_for else "CLIENT"
-    lang_clean = "bn" if str(language or "").lower().startswith("bn") else "en"
+    lang_clean = detect_document_language(clean_text, fallback=language)
 
     # Step 1: Structural AST, Domain Classification & Deal Context
     await _report("PARSING_CLAUSES", 35, "Segmenting contract clauses and extracting deal metadata...")
@@ -589,16 +637,18 @@ async def analyze_contract_risk_async(
                 clauses_ast.append(sc)
             remaining_budget = max(0, remaining_budget - len(doc_raw))
 
-    deadlines_timeline = extract_deadlines_timeline(clauses_ast, deal_metadata)
+    deadlines_timeline = extract_deadlines_timeline(clauses_ast, deal_metadata, language=lang_clean)
     deal_metadata["deadlines_timeline"] = deadlines_timeline
     if bundle_names:
         deal_metadata["supporting_documents"] = bundle_names
 
-    logger.info(f"[contract_graph] Parsed {len(clauses_ast)} clause(s). Domain: {domain_name}")
+    logger.info(f"[contract_graph] Parsed {len(clauses_ast)} clause(s). Domain: {domain_name} | Lang: {lang_clean}")
 
     # Step 2: Missing Mandatory Clause Gap Analysis & Stamp Duty Advisory
-    missing_provisions = detect_missing_mandatory_provisions(clauses_ast, domain, clean_text, playbook_rules=rules)
-    stamp_duty_advisory = generate_stamp_duty_advisory(domain, clean_text)
+    missing_provisions = detect_missing_mandatory_provisions(
+        clauses_ast, domain, clean_text, playbook_rules=rules, language=lang_clean
+    )
+    stamp_duty_advisory = generate_stamp_duty_advisory(domain, clean_text, language=lang_clean)
 
     # Step 3: Targeted Multi-Domain + Dynamic Statutory Retrieval
     await _report("RETRIEVING_STATUTES", 50, "Matching clauses against Bangladesh statutory corpus...")
@@ -619,11 +669,13 @@ async def analyze_contract_risk_async(
         domain=domain,
         full_text=clean_text,
         audited_for=audited_for_clean,
+        language=lang_clean,
     )
     pref_findings = run_deal_preference_checks(
         clauses_ast=clauses_ast,
         full_text=clean_text,
         prefs=prefs,
+        language=lang_clean,
     )
     det_findings.extend(pref_findings)
 
@@ -712,13 +764,13 @@ async def analyze_contract_risk_async(
     verified_risks = await _verify_detected_statutes(unique_risks, retrieved_statutes)
 
     # Step 6b: Anti-hallucination quote grounding (withholds redline if quote unverified)
-    verified_risks = _ground_flagged_quotes(verified_risks, clauses_ast, clean_text)
+    verified_risks = _ground_flagged_quotes(verified_risks, clauses_ast, clean_text, language=lang_clean)
 
     # Step 6c: Deterministic playbook coverage
     verified_risks = _ensure_playbook_coverage(verified_risks, rules)
 
     # Step 6d: Coverage fill — ensure every parsed clause is represented
-    verified_risks = _fill_clause_coverage(verified_risks, clauses_ast, degraded=llm_degraded)
+    verified_risks = _fill_clause_coverage(verified_risks, clauses_ast, degraded=llm_degraded, language=lang_clean)
 
     if llm_degraded:
         logger.error("[contract_graph] LLM audit degraded — unanalyzed clauses marked NOT_ANALYZED.")

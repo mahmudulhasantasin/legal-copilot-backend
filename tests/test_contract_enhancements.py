@@ -187,3 +187,64 @@ async def test_sandbox_parser_ignores_stdout_noise(tmp_path):
             break
     assert json.loads(json_line)["text"] == "Clean text"
 
+
+async def test_bangla_language_party_value_coverage_and_statute_grounding(monkeypatch):
+    """Regression coverage for Bangla language enforcement, party/value extraction, coverage deduplication, and local Qdrant statute verification."""
+    from app.services.clause_segmenter import (
+        classify_contract_domain,
+        detect_document_language,
+        extract_deal_metadata,
+        generate_stamp_duty_advisory,
+    )
+    from app.agents import contract_graph
+
+    bangla_deed = (
+        "বায়নানামা চুক্তি\n"
+        "বিক্রেতা: মোঃ আব্দুল করিম।\n"
+        "ক্রেতা নিম্নলিখিতভাবে অর্থ পরিশোধ করবেন:\n"
+        "১. চুক্তি স্বাক্ষরের সময় অগ্রিম: ৫,০০,০০০ টাকা।\n"
+        "৪. উক্ত ১০ শতাংশ জমির মোট বিক্রয়মূল্য নির্ধারণ করা হলো ২৫,০০,০০০ (পঁচিশ লক্ষ) টাকা।\n"
+        "৮. বায়না চুক্তি সম্পাদন ও নিবন্ধন।\n"
+    )
+    assert detect_document_language(bangla_deed, fallback="en") == "bn"
+
+    cls_res = classify_contract_domain(bangla_deed)
+    assert cls_res["party_a"] == "মোঃ আব্দুল করিম"
+    assert "নিম্নলিখিতভাবে" not in cls_res["party_b"]
+
+    meta = extract_deal_metadata(
+        cls_res["domain"], cls_res["domain_name"], bangla_deed, cls_res["party_a"], cls_res["party_b"]
+    )
+    assert "25,00,000" in (meta["contract_value"] or "")
+
+    advisory_bn = generate_stamp_duty_advisory("PROPERTY_SALE_TRANSFER", bangla_deed, language="bn")
+    assert "স্ট্যাম্প আইন, ১৮৯৯" in advisory_bn
+
+    # Clause 3 must NOT appear in both risky findings and compliant clauses
+    risks = [
+        {"source_clause_number": "3", "severity": "HIGH", "is_compliant": False, "flagged_text": "risky text"},
+        {"source_clause_number": "3", "severity": "COMPLIANT", "is_compliant": True, "flagged_text": "duplicate compliant"},
+    ]
+    clauses_ast = [
+        {"source_clause_number": "3", "clause_title": "মালিকানা", "clause_text": "body"},
+        {"source_clause_number": "4", "clause_title": "বিক্রয়মূল্য", "clause_text": "body 4"},
+    ]
+    covered = contract_graph._fill_clause_coverage(risks, clauses_ast, language="bn")
+    c3_rows = [r for r in covered if str(r.get("source_clause_number")) == "3"]
+    assert len(c3_rows) == 1 and c3_rows[0]["is_compliant"] is False
+    c4_rows = [r for r in covered if str(r.get("source_clause_number")) == "4"]
+    assert len(c4_rows) == 1 and c4_rows[0]["is_compliant"] is True and c4_rows[0]["violated_law"] == "বাণিজ্যিক মানদণ্ড"
+
+    # Verbatim Qdrant statute text with cited section verifies cleanly even if MCP returns False
+    async def fake_verify_structured(payload, docs):
+        return {"all_valid": False, "verified_sections": [{"valid": False}], "verified_cases": []}
+
+    monkeypatch.setattr(contract_graph.verifier, "verify_structured_response", fake_verify_structured)
+    verified = await contract_graph._verify_detected_statutes(
+        [{"violated_law": "The Registration Act, 1908, Section 17A"}],
+        [{"act": "The Registration Act, 1908", "section": "17A", "text": "17A. (1) Contract for sale shall be registered within 30 days."}],
+    )
+    assert verified[0]["is_statute_verified"] is True
+    assert verified[0]["verification_status"] == "VERIFIED"
+
+

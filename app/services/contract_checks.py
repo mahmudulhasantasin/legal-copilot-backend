@@ -111,11 +111,13 @@ def run_deterministic_bd_checks(
     domain: str,
     full_text: str,
     audited_for: str = "CLIENT",
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     """
     Deterministic, rule-based Bangladesh statutory & commercial checks.
     Returns structured finding dicts compatible with `contract_graph` and UI schemas.
     """
+    is_bn = str(language or "").lower().startswith("bn")
     findings: List[Dict[str, Any]] = []
     norm_full = _norm(full_text)
 
@@ -155,31 +157,49 @@ def run_deterministic_bd_checks(
                     "statutory_status": "VOID_AB_INITIO",
                     "flagged_text": _find_sentence_snippet(ctext, non_compete_re),
                     "violated_law": "The Contract Act, 1872, Section 27",
-                    "issue_headline": "Post-termination restraint of trade is void under Section 27",
+                    "issue_headline": (
+                        "চাকরি বা চুক্তি শেষে পেশাগত নিষেধাজ্ঞা ধারা ২৭ অনুযায়ী বাতিলযোগ্য"
+                        if is_bn
+                        else "Post-termination restraint of trade is void under Section 27"
+                    ),
                     "explanation": (
-                        "Under Section 27 of The Contract Act, 1872, agreements restraining any person from "
+                        "চুক্তি আইন, ১৮৭২ (The Contract Act, 1872)-এর ধারা ২৭ অনুযায়ী চাকরি বা চুক্তি সমাপ্তির পর "
+                        "কোনো ব্যক্তিকে বৈধ পেশা, ব্যবসা বা কাজ করা থেকে বিরত রাখার শর্ত আইনিভাবে বাতিল (Void)। "
+                        "বাংলাদেশের আদালতে এ ধরনের নন-কম্পিট ধারা বলবৎযোগ্য নয়।"
+                        if is_bn
+                        else "Under Section 27 of The Contract Act, 1872, agreements restraining any person from "
                         "exercising a lawful profession, trade, or business after employment ends are void to "
                         "that extent (outside narrow goodwill-sale exceptions). Relying on a post-employment "
                         "non-compete provides no enforceable protection in Bangladesh courts."
                     ),
                     "commercial_impact": (
-                        "If challenged, the restraint will be struck down, leaving confidential know-how "
+                        "আদালতে চ্যালেঞ্জ হলে এই ধারাটি অকার্যকর হয়ে যাবে এবং গোপন তথ্য ও ক্লায়েন্ট সুরক্ষা ঝুঁকিতে পড়বে।"
+                        if is_bn
+                        else "If challenged, the restraint will be struck down, leaving confidential know-how "
                         "unprotected unless covered by an enforceable NDA and non-solicitation covenant."
                     ),
                     "missing_information": "",
                     "negotiation_guidance": (
-                        "Replace post-employment non-compete restrictions with a narrowly tailored trade-secret "
+                        "অবৈধ নন-কম্পিট ধারার পরিবর্তে গোপনীয় তথ্য রক্ষা ও সক্রিয় ক্লায়েন্ট/কর্মী না ভাঙানোর (Non-Solicitation) শর্ত যুক্ত করুন।"
+                        if is_bn
+                        else "Replace post-employment non-compete restrictions with a narrowly tailored trade-secret "
                         "confidentiality covenant and non-solicitation of active clients/staff."
                     ),
                     "redline_mode": "ALTERNATIVE_DRAFT",
                     "recommendation": (
-                        "During the term of engagement, the Party shall not undertake conflicting engagements. "
+                        "চুক্তির মেয়াদকালে কোনো পক্ষ স্বার্থের সংঘাতমূলক কাজে যুক্ত হইবেন না। চুক্তি অবসানের পর, "
+                        "চুক্তি আইন, ১৮৭২-এর ধারা ২৭ অনুযায়ী বৈধ পেশার স্বাধীনতা অক্ষুণ্ণ রাখিয়া, সংশ্লিষ্ট পক্ষ "
+                        "সকল গোপনীয় ব্যবসায়িক তথ্য রক্ষা করিবেন এবং পরবর্তী ১২ (বার) মাস সক্রিয় ক্লায়েন্ট বা কর্মী প্ররোচিত করিবেন না।"
+                        if is_bn
+                        else "During the term of engagement, the Party shall not undertake conflicting engagements. "
                         "Following termination, without restricting lawful trade or employment under Section 27 "
                         "of The Contract Act, 1872, the Party shall protect all Confidential Information and trade "
                         "secrets and refrain from soliciting active clients or employees for 12 months."
                     ),
                     "fallback_position": (
-                        "Limit restriction strictly to confidentiality of proprietary source code, pricing, and "
+                        "চুক্তি সমাপ্তির পরবর্তী ২৪ মাস শুধুমাত্র প্রতিষ্ঠানের গোপনীয় কোড, মূল্যতালিকা ও ক্লায়েন্ট তথ্যের গোপনীয়তায় সীমাবদ্ধ রাখুন।"
+                        if is_bn
+                        else "Limit restriction strictly to confidentiality of proprietary source code, pricing, and "
                         "client lists during and for 24 months post-termination."
                     ),
                     "is_compliant": False,
@@ -205,28 +225,46 @@ def run_deterministic_bd_checks(
                 "statutory_status": "STATUTORILY_RESTRICTED",
                 "flagged_text": _find_sentence_snippet(ctext, punitive_rate_re),
                 "violated_law": "The Contract Act, 1872, Section 74",
-                "issue_headline": "Punitive late-payment rate is unenforceable as a penalty under Section 74",
+                "issue_headline": (
+                    "অতিরিক্ত জরিমানা বা দণ্ডসুদ ধারা ৭৪ অনুযায়ী সরাসরি কার্যকরযোগ্য নয়"
+                    if is_bn
+                    else "Punitive late-payment rate is unenforceable as a penalty under Section 74"
+                ),
                 "explanation": (
-                    "Under Section 74 of The Contract Act, 1872, a stipulated sum or interest rate operating "
+                    "চুক্তি আইন, ১৮৭২-এর ধারা ৭৪ অনুযায়ী ভীতিমূলক অতিরিক্ত জরিমানা (Penalty) সরাসরি আদায়যোগ্য নয়; "
+                    "আদালত শুধুমাত্র যুক্তিসঙ্গত প্রকৃত ক্ষতিপূরণ (Reasonable Compensation) মঞ্জুর করেন।"
+                    if is_bn
+                    else "Under Section 74 of The Contract Act, 1872, a stipulated sum or interest rate operating "
                     "in terrorem as a penalty is not enforceable at face value; courts award only reasonable "
                     "compensation not exceeding the stipulated ceiling."
                 ),
                 "commercial_impact": (
-                    "Creates disputed invoice balances and litigation uncertainty; a commercially standard "
+                    "বিল পরিশোধ নিয়ে বিরোধ ও অপ্রয়োজনীয় মামলা জটিলতা সৃষ্টি হতে পারে।"
+                    if is_bn
+                    else "Creates disputed invoice balances and litigation uncertainty; a commercially standard "
                     "compensatory interest rate paired with a written cure period is far more defensible."
                 ),
                 "missing_information": "",
                 "negotiation_guidance": (
-                    "Cap delayed-payment compensation at a commercial bank-aligned rate (e.g., 1%–1.5% per "
+                    "লিখিত নোটিশ ও ১০ কর্মদিবসের সময়সীমা শেষে মাসে ১%–১.৫% হারে যুক্তিসঙ্গত বিলম্ব-ক্ষতিপূরণ নির্ধারণ করুন।"
+                    if is_bn
+                    else "Cap delayed-payment compensation at a commercial bank-aligned rate (e.g., 1%–1.5% per "
                     "month) accruing only after written overdue notice and a 10-business-day cure period."
                 ),
                 "redline_mode": "MINIMAL_AMENDMENT",
                 "recommendation": (
-                    "In the event any undisputed invoice remains unpaid beyond the due date and a 10-business-day "
+                    "কোনো অবিতর্কিত পাওনা নির্ধারিত সময়ের পর লিখিত তাগাদা ও ১০ (দশ) কর্মদিবসের সংশোধন-সময় অতিবাহিত "
+                    "হইলে বকেয়া অর্থের উপর মাসে ১% হারে (দৈনিক আনুপাতিক) যুক্তিসঙ্গত ক্ষতিপূরণ প্রযোজ্য হইবে।"
+                    if is_bn
+                    else "In the event any undisputed invoice remains unpaid beyond the due date and a 10-business-day "
                     "written cure notice, the delayed amount shall accrue reasonable late-payment compensation at "
                     "1% per month (pro-rated daily) until full settlement."
                 ),
-                "fallback_position": "1.5% per month after a 7-day written reminder, capped at 10% of the overdue invoice.",
+                "fallback_position": (
+                    "৭ দিনের লিখিত নোটিশের পর মাসে সর্বোচ্চ ১.৫% এবং মূল বিলের সর্বোচ্চ ১০%-এ সীমাবদ্ধ রাখুন।"
+                    if is_bn
+                    else "1.5% per month after a 7-day written reminder, capped at 10% of the overdue invoice."
+                ),
                 "is_compliant": False,
             })
 
@@ -297,23 +335,50 @@ def run_deterministic_bd_checks(
                     "statutory_status": "REGULATORY_NON_COMPLIANT",
                     "flagged_text": ctext[:320],
                     "violated_law": "The Registration Act, 1908, Section 17A",
-                    "issue_headline": "Contract for sale (Bainanama) must be registered within 30 days under Section 17A",
+                    "issue_headline": (
+                        "ধারা ১৭এ অনুযায়ী বায়নানামা চুক্তি ৩০ দিনের মধ্যে রেজিস্ট্রি করা বাধ্যতামূলক"
+                        if is_bn
+                        else "Contract for sale (Bainanama) must be registered within 30 days under Section 17A"
+                    ),
                     "explanation": (
-                        "Under Section 17A of The Registration Act, 1908 (inserted by the Registration (Amendment) "
+                        "রেজিস্ট্রেশন আইন, ১৯০৮-এর ধারা ১৭এ (সংশোধিত ২০০৪) অনুযায়ী স্থাবর সম্পত্তি বিক্রয়ের "
+                        "বায়নানামা চুক্তি অবশ্যই লিখিত হতে হবে এবং সম্পাদনের ৩০ (ত্রিশ) দিনের মধ্যে সাব-রেজিস্ট্রি "
+                        "অফিসে দাখিল করে নিবন্ধন করতে হবে; অন্যথায় তা চুক্তি বলবৎ করার (Specific Performance) জন্য অকার্যকর হবে।"
+                        if is_bn
+                        else "Under Section 17A of The Registration Act, 1908 (inserted by the Registration (Amendment) "
                         "Act, 2004), every contract for sale of immovable property must be in writing and "
                         "presented for registration within thirty (30) days from execution; otherwise it is void "
                         "and unenforceable for specific performance."
                     ),
-                    "commercial_impact": "Buyer risks losing specific-performance enforcement if the Bainanama remains unregistered.",
-                    "missing_information": "Verify execution date and whether Sub-Registry presentation within 30 days is scheduled.",
-                    "negotiation_guidance": "Insert an explicit covenant obligating both parties to register the Bainanama within 30 days.",
+                    "commercial_impact": (
+                        "নিবন্ধিত না হলে ক্রেতা আদালতের মাধ্যমে চুক্তি বলবৎ করার আইনগত অধিকার হারাতে পারেন।"
+                        if is_bn
+                        else "Buyer risks losing specific-performance enforcement if the Bainanama remains unregistered."
+                    ),
+                    "missing_information": (
+                        "চুক্তি সম্পাদনের তারিখ ও ৩০ দিনের মধ্যে সাব-রেজিস্ট্রি অফিসে দাখিলের সময়সূচি নিশ্চিত করুন।"
+                        if is_bn
+                        else "Verify execution date and whether Sub-Registry presentation within 30 days is scheduled."
+                    ),
+                    "negotiation_guidance": (
+                        "চুক্তি সম্পাদনের ৩০ দিনের মধ্যে উভয় পক্ষ সাব-রেজিস্ট্রি অফিসে বায়নানামা রেজিস্ট্রি করতে বাধ্য থাকবেন মর্মে স্পষ্ট ধারা যুক্ত করুন।"
+                        if is_bn
+                        else "Insert an explicit covenant obligating both parties to register the Bainanama within 30 days."
+                    ),
                     "redline_mode": "PROTECTIVE_AMENDMENT",
                     "recommendation": (
-                        "Pursuant to Section 17A of The Registration Act, 1908, the Parties shall present this "
+                        "রেজিস্ট্রেশন আইন, ১৯০৮-এর ধারা ১৭এ অনুযায়ী এই বায়নানামা চুক্তি সম্পাদনের ৩০ (ত্রিশ) দিনের "
+                        "মধ্যে উভয় পক্ষের উপস্থিতিতে সংশ্লিষ্ট সাব-রেজিস্ট্রার অফিসে আইনানুগভাবে রেজিস্ট্রি সম্পন্ন করিতে হইবে।"
+                        if is_bn
+                        else "Pursuant to Section 17A of The Registration Act, 1908, the Parties shall present this "
                         "Agreement for Sale (Bainanama) for registration before the competent Sub-Registrar within "
                         "thirty (30) days of execution."
                     ),
-                    "fallback_position": "Condition release of earnest money beyond token booking amount upon Sub-Registry registration.",
+                    "fallback_position": (
+                        "বায়নানামা রেজিস্ট্রেশন সম্পন্ন না হওয়া পর্যন্ত টোকেন অর্থ ছাড়া অতিরিক্ত কিস্তি পরিশোধ স্থগিত রাখুন।"
+                        if is_bn
+                        else "Condition release of earnest money beyond token booking amount upon Sub-Registry registration."
+                    ),
                     "is_compliant": False,
                 })
 

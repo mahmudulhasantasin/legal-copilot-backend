@@ -26,6 +26,7 @@ from app.models.user import User, UserRole, CreditTxType
 from app.models.lawyer import LawyerProfile           # ✅ NEW — for GET /{id}
 from app.models.memo import Contract, ContractMemo, RiskLevel, HITLStatus
 from app.models.playbook import CompanyPlaybook
+from app.services.clause_segmenter import detect_document_language
 from app.services.ingestion import extract_text_from_file, sanitize_pii_reversible
 from app.services.contract_enhancements import (
     create_share_token,
@@ -544,7 +545,7 @@ async def _execute_contract_audit(
     if parsed_prefs:
         playbook_rules.extend(deal_preferences_to_playbook_rules(parsed_prefs))
 
-    lang_clean = "bn" if str(language or "").lower().startswith("bn") else "en"
+    lang_clean = detect_document_language(raw_text, fallback=language or "en")
     audited_for_clean = (audited_for or "CLIENT").upper()
 
     async with timed_event(
@@ -576,6 +577,7 @@ async def _execute_contract_audit(
     executive_decision = agent_output.get("executive_decision") or {}
     deal_metadata = agent_output.get("deal_metadata") or {}
 
+    lang_clean = str(agent_output.get("language") or lang_clean)
     ui_clauses = []
     for idx, risk in enumerate(detected_risks, start=1):
         severity = str(risk.get("severity", "MODERATE")).upper()
@@ -597,8 +599,8 @@ async def _execute_contract_audit(
             is_comp = True
 
         raw_c_num = str(risk.get("source_clause_number") or risk.get("clause_number") or idx).strip()
-        if not raw_c_num.startswith("§") and not raw_c_num.lower().startswith("clause") and "§" not in raw_c_num:
-            clause_num_str = f"Clause {raw_c_num}"
+        if not raw_c_num.startswith("§") and not raw_c_num.lower().startswith("clause") and not raw_c_num.startswith("ধারা") and "§" not in raw_c_num:
+            clause_num_str = f"ধারা {raw_c_num}" if lang_clean == "bn" else f"Clause {raw_c_num}"
         else:
             clause_num_str = raw_c_num
 

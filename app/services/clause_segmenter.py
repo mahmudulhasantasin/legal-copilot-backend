@@ -18,6 +18,27 @@ logger = logging.getLogger(__name__)
 _BN_TO_EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 
+_BN_SCRIPT_RE = re.compile(r"[\u0980-\u09FF]")
+_EN_ALPHA_RE = re.compile(r"[A-Za-z]")
+
+
+def detect_document_language(text: str, fallback: str = "en") -> str:
+    """
+    Detects whether a contract document is predominantly written in Bengali (`bn`)
+    or English (`en`) using Unicode script counts so audit output language always
+    matches the uploaded contract's language rather than UI chrome toggles.
+    """
+    sample = (text or "")[:12000]
+    bn_count = len(_BN_SCRIPT_RE.findall(sample))
+    en_count = len(_EN_ALPHA_RE.findall(sample))
+    total = bn_count + en_count
+    if total < 20:
+        return "bn" if str(fallback or "").lower().startswith("bn") else "en"
+    if bn_count >= 40 and (bn_count / total >= 0.25 or bn_count > en_count):
+        return "bn"
+    return "en"
+
+
 def _normalize_digits(text: str) -> str:
     return (text or "").translate(_BN_TO_EN_DIGITS)
 
@@ -696,60 +717,86 @@ def classify_contract_domain(text: str) -> Dict[str, Any]:
         best_name = "General Commercial Contract"
 
     # Bilingual party extraction
-    party_a = "Client / First Party"
-    party_b = "Service Provider / Second Party"
+    doc_lang = detect_document_language(text)
+    if doc_lang == "bn":
+        _DOMAIN_NAMES_BN = {
+            "TECH_SAAS_VENDOR": "সফটওয়্যার, SaaS ও আইটি সেবা চুক্তি",
+            "EMPLOYMENT_SERVICE": "নিয়োগ ও পেশাগত সেবা চুক্তি",
+            "COMMERCIAL_LEASE": "বাণিজ্যিক ও বাসস্থান ভাড়া/ইজারা চুক্তি",
+            "NDA_CONFIDENTIALITY": "গোপনীয়তা ও নন-ডিসক্লোজার চুক্তি (NDA)",
+            "PROPERTY_SALE_TRANSFER": "স্থাবর সম্পত্তি বিক্রয় ও বায়নানামা চুক্তি",
+            "PARTNERSHIP_JV": "অংশীদারি ও যৌথ ব্যবসা চুক্তি",
+            "LOAN_FINANCING": "ঋণ ও বন্ধকী চুক্তি",
+            "CONSTRUCTION_EPC": "নির্মাণ ও ঠিকাদারি (EPC) চুক্তি",
+            "PROCUREMENT_SUPPLY": "পণ্য সরবরাহ ও ক্রয় চুক্তি",
+            "GENERAL_COMMERCIAL": "সাধারণ বাণিজ্যিক চুক্তি",
+        }
+        best_name = _DOMAIN_NAMES_BN.get(best_domain, best_name)
+    party_a = "প্রথম পক্ষ / বিক্রেতা" if doc_lang == "bn" else "Client / First Party"
+    party_b = "দ্বিতীয় পক্ষ / ক্রেতা" if doc_lang == "bn" else "Service Provider / Second Party"
 
     # Bengali PDFs frequently store য় decomposed (য + nukta U+09AF U+09BC) while
     # our patterns use the precomposed form (U+09DF) — normalize before matching.
-    party_search_text = (text or "").replace("\u09af\u09bc", "\u09df")
+    party_search_text = ((text or "").replace("\u09af\u09bc", "\u09df"))[:2800]
+
+    _VERB_NOISE_RE = re.compile(
+        r"(?:\b(?:shall|will|agrees?|must|may|hereby|undertakes?|warrants?|pays?|performs?)\b|"
+        r"করবেন|করিবেন|থাকবেন|থাকিবেন|হইবে|হবে|দিবেন|পাবেন|নিম্নলিখিত|জানান|বলেন)",
+        re.IGNORECASE,
+    )
+
+    def _clean_party_val(raw_val: str) -> Optional[str]:
+        val = re.sub(r"\s+", " ", (raw_val or "")).strip().rstrip(".,;:|।:- ")
+        if not val or len(val) < 3 or len(val) > 85:
+            return None
+        if val.lower() in _ROLE_WORDS or val in _ROLE_WORDS:
+            return None
+        if _VERB_NOISE_RE.search(val):
+            return None
+        return val
 
     def _extract_party(label_pattern: str, fallback: str) -> str:
         """
-        Resolves a party label to its legal entity name. The label line often
-        carries only the role ("Party A – Client"); the registered company name
-        sits on a nearby following line ("Company Name: Nexora ... Ltd.").
+        Resolves a party label in the header/preamble to its legal entity name.
+        Ignores body sentences containing role words followed by obligations/verbs.
         """
-        m = re.search(label_pattern, party_search_text, re.IGNORECASE)
-        if not m:
-            return fallback
+        for m in re.finditer(label_pattern, party_search_text, re.IGNORECASE):
+            # 1. Inline value after explicit separator ("Party A: Nexora Ltd." / "বিক্রেতা: মোঃ করিম")
+            inline = (m.group(1) or "").strip() if m.lastindex else ""
 
-        # 1. Inline value after the label ("Party A: Nexora Digital Solutions Ltd.")
-        inline = (m.group(1) or "").strip() if m.lastindex else ""
+            # 2. Look ahead a few lines for entity/name declaration
+            lookahead = party_search_text[m.end(): m.end() + 350]
+            company_m = re.search(
+                r"(?:Company\s*Name|Company|Organization|Organisation|Entity|প্রতিষ্ঠান)\s*[:\-]\s*([^\n\r,;।]+)",
+                lookahead,
+                re.IGNORECASE,
+            )
+            if company_m:
+                cleaned = _clean_party_val(company_m.group(1))
+                if cleaned:
+                    return cleaned
 
-        # 2. Look ahead a few lines for the registered entity name
-        lookahead = party_search_text[m.end(): m.end() + 400]
-        company_m = re.search(
-            r"(?:Company\s*Name|Company|Organization|Organisation|Entity)\s*[:\-]\s*([^\n\r,;।]+)",
-            lookahead,
-            re.IGNORECASE,
-        )
-        if company_m:
-            name = company_m.group(1).strip().rstrip(".")
-            # A real entity name, not just the role repeated
-            if len(name) >= 3 and name.lower() not in (
-                "client", "vendor", "service provider", "employer", "employee",
-                "buyer", "seller", "landlord", "tenant", "lender", "borrower",
-            ):
-                return name
+            suffix_m = re.search(
+                r"([^\n\r,;।]{3,80}?\s(?:ltd|limited|llc|inc|plc|pvt|corporation|company)\b\.?)",
+                lookahead,
+                re.IGNORECASE,
+            )
+            if suffix_m:
+                cleaned = _clean_party_val(suffix_m.group(1))
+                if cleaned:
+                    return cleaned
 
-        suffix_m = re.search(
-            r"([^\n\r,;।]{3,90}?\s(?:ltd|limited|llc|inc|plc|pvt|corporation|company)\b\.?)",
-            lookahead,
-            re.IGNORECASE,
-        )
-        if suffix_m:
-            return suffix_m.group(1).strip().rstrip(".")
+            # 2b. Bengali deeds: the party's legal name sits on the next "নাম: ..." line
+            name_m = re.search(r"নাম\s*[:\-]\s*([^\n\r,;।]+)", lookahead)
+            if name_m:
+                cleaned = _clean_party_val(name_m.group(1))
+                if cleaned:
+                    return cleaned
 
-        # 2b. Bengali deeds: the party's legal name sits on the next "নাম: ..." line
-        name_m = re.search(r"নাম\s*[:\-]\s*([^\n\r,;।]+)", lookahead)
-        if name_m:
-            name = name_m.group(1).strip().rstrip(".।")
-            if len(name) >= 3 and name not in _ROLE_WORDS:
-                return name
-
-        # 3. Fall back to the inline capture, ignoring pure role words
-        if inline and inline.lower() not in _ROLE_WORDS and inline not in _ROLE_WORDS:
-            return inline.rstrip(".")
+            # 3. Valid inline capture
+            cleaned_inline = _clean_party_val(inline)
+            if cleaned_inline:
+                return cleaned_inline
         return fallback
 
     _ROLE_WORDS = {
@@ -763,14 +810,14 @@ def classify_contract_domain(text: str) -> Dict[str, Any]:
     party_a = _extract_party(
         r"(?:^|[\n\r,;।])\s*(?:Party\s*A|First\s*Party|Client|Employer|Landlord|Disclosing\s*Party|Seller|Lender|"
         r"প্রথম\s*পক্ষ|১ম\s*পক্ষ|মালিক|নিয়োগকর্তা|বিক্রেতা|ঋণদাতা)"
-        r"\s*[\:\—\-]?\s*([^\n\r,;।]*)",
+        r"\s*[:\—\-]\s*([^\n\r,;।]*)",
         party_a,
     )
 
     party_b = _extract_party(
         r"(?:^|[\n\r,;।])\s*(?:Party\s*B|Second\s*Party|Service\s*Provider|Vendor|Employee|Tenant|Receiving\s*Party|Buyer|Borrower|"
         r"দ্বিতীয়\s*পক্ষ|২য়\s*পক্ষ|ভাড়াটিয়া|কর্মচারী|(?<!বি)ক্রেতা|ঠিকাদার|ঋণগ্রহীতা)"
-        r"\s*[\:\—\-]?\s*([^\n\r,;।]*)",
+        r"\s*[:\—\-]\s*([^\n\r,;।]*)",
         party_b,
     )
 
@@ -877,21 +924,37 @@ def detect_missing_mandatory_provisions(
     domain: str,
     full_text: str,
     playbook_rules: Optional[List[Dict[str, Any]]] = None,
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     """
     Compares parsed clauses against mandatory protective provisions for the detected
     Bangladesh contract domain (supporting both English and Bengali keywords).
-
-    When enterprise `playbook_rules` are supplied, a rule whose category has no
-    corresponding provision anywhere in the contract is reported as missing —
-    the playbook requirement cannot possibly be satisfied without the clause.
     """
+    lang = "bn" if str(language or "").lower().startswith("bn") else "en"
     mandatory_list = DOMAIN_MANDATORY_PROVISIONS.get(
         domain, DOMAIN_MANDATORY_PROVISIONS["GENERAL_COMMERCIAL"]
     )
     missing: List[Dict[str, Any]] = []
 
     lower_full = (full_text or "").lower()
+
+    _BN_TITLES = {
+        "IP_ASSIGNMENT": "কাজের মেধাস্বত্ব (IP) হস্তান্তর ও ব্যবহার অধিকার",
+        "DATA_BREACH_NOTICE": "তথ্য নিরাপত্তা ও ডেটা ব্রিচ অবহিতকরণ ধারা",
+        "THIRD_PARTY_OSS_WARRANTY": "তৃতীয় পক্ষের ওপেন-সোর্স লাইসেন্স নিশ্চয়তা",
+        "ADVANCE_PAYMENT_REFUND": "চুক্তি বাতিল হলে অগ্রিম অর্থ ফেরত ধারা",
+        "ACCEPTANCE_TESTING_CRITERIA": "ডেলিভারেবল গ্রহণযোগ্যতা যাচাই (UAT) মানদণ্ড",
+        "MUTUAL_IP_INDEMNIFICATION": "তৃতীয় পক্ষের IP দাবি থেকে ক্ষতিপূরণ সুরক্ষা",
+        "STATUTORY_NOTICE_PERIOD": "শ্রম আইন ধারা ২৬ অনুযায়ী নোটিশ ও সেভারেন্স",
+        "PROVIDENT_FUND_GRATUITY": "প্রভিডেন্ট ফান্ড ও গ্র্যাচুইটি সুবিধা",
+        "RESTRAINT_OF_TRADE_LIMITATION": "চুক্তি-পরবর্তী পেশাগত স্বাধীনতার সীমারেখা (ধারা ২৭)",
+        "SECURITY_DEPOSIT_RETURN": "ভাড়াটিয়ার জামানত (Security Deposit) ফেরতের শর্ত",
+        "STAMP_DUTY_REGISTRATION": "নন-জুডিশিয়াল স্ট্যাম্প ও বাধ্যতামূলক রেজিস্ট্রেশন",
+        "STANDARD_EXCLUSIONS": "গোপনীয় তথ্যের প্রমিত ব্যতিক্রম ধারা",
+        "REASONABLE_TERM_SUNSET": "গোপনীয়তা বজায় রাখার যুক্তিসঙ্গত মেয়াদ",
+        "TERMINATION_RESTORATION": "চুক্তি বাতিলের নোটিশ ও অর্থ প্রত্যর্পণ ধারা",
+        "DISPUTE_RESOLUTION_FORUM": "বাংলাদেশ আইন ও ঢাকা সালিস আদালত নির্ধারণ",
+    }
 
     for item in mandatory_list:
         keywords = item["keywords"]
@@ -901,13 +964,23 @@ def detect_missing_mandatory_provisions(
         is_specifically_negated = any(_contains_term(lower_full, neg) for neg in negations)
 
         if not found or is_specifically_negated:
+            pid = item["provision_id"]
+            if lang == "bn":
+                title = _BN_TITLES.get(pid, item["title"])
+                explanation = (
+                    f"চুক্তিতে '{title}' সংক্রান্ত সুস্পষ্ট শর্ত পাওয়া যায়নি ({item['statutory_ref']})। "
+                    "স্বাক্ষরের পূর্বে এই সুরক্ষামূলক ধারাটি যুক্ত করা প্রয়োজন।"
+                )
+            else:
+                title = item["title"]
+                explanation = item["risk_if_missing"]
             missing.append({
-                "provision_id": item["provision_id"],
-                "title": item["title"],
+                "provision_id": pid,
+                "title": title,
                 "statutory_reference": item["statutory_ref"],
-                "risk_explanation": item["risk_if_missing"],
+                "risk_explanation": explanation,
                 "severity": item["severity"],
-                "suggested_clause_draft": _PROVISION_DRAFTS.get(item["provision_id"], ""),
+                "suggested_clause_draft": _PROVISION_DRAFTS.get(pid, ""),
             })
 
     if playbook_rules:
@@ -920,7 +993,11 @@ def detect_missing_mandatory_provisions(
             if any(_contains_term(lower_full, kw) for kw in keywords):
                 continue
             rule_id = str(rule.get("rule_id", "")).strip() or "N/A"
-            title = f"Playbook-required {category} provision"
+            title = (
+                f"প্লেবুক নির্ধারিত {category} ধারা ({rule_id})"
+                if lang == "bn"
+                else f"Playbook-required {category} provision"
+            )
             if title in seen_titles:
                 continue
             seen_titles.add(title)
@@ -929,7 +1006,9 @@ def detect_missing_mandatory_provisions(
                 "title": title,
                 "statutory_reference": f"Internal Playbook Rule {rule_id}",
                 "risk_explanation": (
-                    f"Your company playbook contains a {category} rule ({rule_id}), but the contract "
+                    f"আপনার ডিল প্রেফারেন্স/প্লেবুকে {category} ({rule_id}) শর্ত থাকলেও চুক্তিতে সংশ্লিষ্ট ধারা অনুপস্থিত। স্বাক্ষরের পূর্বে ধারাটি যুক্ত করুন।"
+                    if lang == "bn"
+                    else f"Your company playbook contains a {category} rule ({rule_id}), but the contract "
                     f"contains no {category.lower()} provision at all. The playbook requirement therefore "
                     "cannot be satisfied; add the required clause before signing."
                 ),
@@ -947,7 +1026,7 @@ def extract_deal_metadata(
     party_a: str,
     party_b: str,
 ) -> Dict[str, Any]:
-    """Deterministically extracts deal-sheet metadata (value, reference, date, tenure, governing law, tax posture)."""
+    """Deterministically extracts deal-sheet metadata (total value preferred over deposits, reference, date, tenure, governing law, tax posture)."""
     clean_text = strip_page_markers(text or "")
     norm = _normalize_digits(clean_text)
 
@@ -961,11 +1040,18 @@ def extract_deal_metadata(
         norm,
         re.IGNORECASE,
     )
-    val_m = re.search(
+    total_val_m = re.search(
+        r"(?:Total\s+(?:Contract\s+)?(?:Value|Price|Consideration)|মোট\s*(?:বিক্রয়)?মূল্য)[^.\n\r।]{0,45}?"
+        r"((?:BDT|TK|Taka|Tk\.|৳|USD|\$)\s*[\d,]+(?:\.\d{1,2})?|[\d,]+\s*(?:\([^)]+\)\s*)?(?:টাকা|লক্ষ|কোটি))",
+        norm,
+        re.IGNORECASE,
+    )
+    val_m = total_val_m or re.search(
         r"(?:BDT|TK|Taka|Tk\.|৳|USD|\$)\s*[\d,]+(?:\.\d{1,2})?(?:\s*\([^)]+\))?|[\d,]+\s*(?:টাকা|লক্ষ|কোটি)",
         norm,
         re.IGNORECASE,
     )
+    contract_val = total_val_m.group(1).strip() if total_val_m else (val_m.group(0).strip() if val_m else None)
     tenure_m = re.search(
         r"(?:within\s+\d+\s+(?:calendar|business|working)?\s*days|for\s+a\s+(?:term|period)\s+of\s+\d+\s+(?:years?|months?|days?)|\d+\s*(?:years?|months?)\s+term)",
         norm,
@@ -991,10 +1077,10 @@ def extract_deal_metadata(
         "party_b": party_b,
         "agreement_reference": ref_m.group(1).strip() if ref_m else None,
         "execution_date": date_m.group(1).strip() if date_m else None,
-        "contract_value": val_m.group(0).strip() if val_m else None,
+        "contract_value": contract_val,
         "tenure_or_timeline": tenure_m.group(0).strip() if tenure_m else None,
         "governing_law": gov_m.group(1).strip().rstrip(".") if gov_m else None,
-        "has_tax_tds_clause": bool(re.search(r"\b(?:tds|vds|vat|withholding\s+tax|আয়কর|ভ্যাট)\b", norm, re.IGNORECASE)),
+        "has_tax_tds_clause": bool(re.search(r"\b(?:tds|vds|vat|withholding\s+tax|আয়কর|ভ্যাট|উৎসে\s+কর)\b", norm, re.IGNORECASE)),
         "worker_classification": worker_classification,
     }
 
@@ -1003,18 +1089,61 @@ def extract_deal_metadata(
 # STAMP DUTY & FORMAL EXECUTION ADVISORY
 # ──────────────────────────────────────────────────────────
 
-def generate_stamp_duty_advisory(domain: str, contract_text: str) -> str:
+def generate_stamp_duty_advisory(domain: str, contract_text: str, language: str = "en") -> str:
     """
     Provides Bangladesh Stamp Act, 1899 and Registration Act, 1908 guidance
-    across all contract domains, extracting BDT/Tk/টাকা amounts in EN or BN.
+    in English or Legal Bengali (`bn`).
     """
     text = contract_text or ""
-    val_match = re.search(
+    lang = "bn" if str(language or "").lower().startswith("bn") else "en"
+    norm = _normalize_digits(text)
+    total_m = re.search(
+        r"(?:Total\s+(?:Contract\s+)?(?:Value|Price|Consideration)|মোট\s*(?:বিক্রয়)?মূল্য)[^.\n\r।]{0,45}?"
+        r"((?:BDT|TK|Taka|Tk\.|৳)\s*[\d,]+|[\d,]+\s*(?:টাকা|লক্ষ|কোটি))",
+        norm,
+        re.IGNORECASE,
+    )
+    val_match = total_m or re.search(
         r"(?:BDT|TK|Taka|Tk\.|৳)\s*[\d,০-৯]+|[\d,০-৯]+\s*(?:টাকা|লক্ষ|কোটি)",
         text,
         re.IGNORECASE,
     )
-    contract_value = val_match.group(0).strip() if val_match else None
+    contract_value = total_m.group(1).strip() if total_m else (val_match.group(0).strip() if val_match else None)
+
+    if lang == "bn":
+        val_bn = f" ({contract_value} মূল্যের চুক্তির ক্ষেত্রে)" if contract_value else ""
+        if domain == "COMMERCIAL_LEASE":
+            return (
+                "স্ট্যাম্প আইন, ১৮৯৯-এর তফসিল ১, অনুচ্ছেদ ৩৫ অনুযায়ী বাণিজ্যিক ভাড়া চুক্তিতে বার্ষিক গড় ভাড়ার ভিত্তিতে "
+                "নির্ধারিত স্ট্যাম্প ডিউটি প্রযোজ্য। এক (১) বছরের বেশি মেয়াদী ভাড়া চুক্তি রেজিস্ট্রেশন আইন, ১৯০৮-এর ধারা ১৭ অনুযায়ী "
+                "সাব-রেজিস্ট্রি অফিসে নিবন্ধন করা বাধ্যতামূলক; অন্যথায় ধারা ৪৯ অনুযায়ী তা আদালতে সাক্ষ্য হিসেবে অগ্রহণযোগ্য হবে।"
+            )
+        if domain == "PROPERTY_SALE_TRANSFER":
+            return (
+                f"স্থাবর সম্পত্তি বিক্রয় বা বায়নানামা চুক্তিতে{val_bn} স্ট্যাম্প আইন, ১৮৯৯-এর তফসিল ১ (অনুচ্ছেদ ২৩ / অনুচ্ছেদ ৫) অনুযায়ী "
+                "নির্ধারিত স্ট্যাম্প শুল্ক প্রযোজ্য এবং রেজিস্ট্রেশন আইন, ১৯০৮-এর ধারা ১৭ ও ১৭এ (বায়নানামা সম্পাদনের ৩০ দিনের মধ্যে) এবং "
+                "সম্পত্তি হস্তান্তর আইন, ১৮৮২-এর ধারা ৫৪ অনুযায়ী সাব-রেজিস্ট্রি অফিসে নিবন্ধন করা বাধ্যতামূলক।"
+            )
+        if domain == "PARTNERSHIP_JV":
+            return (
+                "স্ট্যাম্প আইন, ১৮৯৯-এর অনুচ্ছেদ ৪৬ অনুযায়ী অংশীদারিত্ব দলিলে মূলধন অনুপাতে স্ট্যাম্প শুল্ক প্রযোজ্য এবং "
+                "অংশীদারিত্ব আইন, ১৯৩২ অনুযায়ী RJSC-তে নিবন্ধন সম্পন্ন করা বাঞ্ছনীয়।"
+            )
+        if domain == "LOAN_FINANCING":
+            return (
+                f"ঋণ বা বন্ধকী চুক্তিতে{val_bn} স্ট্যাম্প আইন, ১৮৯৯-এর তফসিল ১ (অনুচ্ছেদ ৪০/৪৯/৫) অনুযায়ী স্ট্যাম্প ডিউটি এবং "
+                "স্থাবর সম্পত্তি বন্ধকের ক্ষেত্রে রেজিস্ট্রেশন আইন, ১৯০৮-এর ধারা ১৭ অনুযায়ী নিবন্ধন বাধ্যতামূলক।"
+            )
+        if domain == "EMPLOYMENT_SERVICE":
+            return (
+                "বাংলাদেশ শ্রম আইন, ২০০৬-এর ধারা ৫ অনুযায়ী লিখিত নিয়োগপত্র ও চাকরির রেকর্ড প্রদান বাধ্যতামূলক। "
+                "পৃথক ক্ষতিপূরণ বন্ড বা দ্বিপাক্ষিক অঙ্গীকারনামা হলে প্রচলিত নন-জুডিশিয়াল স্ট্যাম্প প্রযোজ্য হবে।"
+            )
+        return (
+            f"স্ট্যাম্প আইন, ১৮৯৯-এর তফসিল ১, অনুচ্ছেদ ৫ অনুযায়ী বাণিজ্যিক চুক্তিটি{val_bn} কমপক্ষে ৩০০ টাকার নন-জুডিশিয়াল "
+            "স্ট্যাম্প কাগজে সম্পাদন করে উভয় পক্ষের স্বাক্ষর ও অন্তত দুই (২) জন স্বাধীন সাক্ষীর স্বাক্ষর নিশ্চিত করতে হবে।"
+        )
+
     val_str = f" for contracts valued at {contract_value}" if contract_value else ""
 
     if domain == "COMMERCIAL_LEASE":
@@ -1028,7 +1157,7 @@ def generate_stamp_duty_advisory(domain: str, contract_text: str) -> str:
         return (
             f"Immovable property transfer deeds or Bainanama agreements{val_str} require statutory stamp duty under "
             "Article 23 / Article 5 of Schedule 1 of The Stamp Act, 1899, and mandatory registration at the Sub-Registry "
-            "Office under Section 17 of The Registration Act, 1908 and Section 54 of The Transfer of Property Act, 1882."
+            "Office under Section 17 / 17A of The Registration Act, 1908 and Section 54 of The Transfer of Property Act, 1882."
         )
     if domain == "PARTNERSHIP_JV":
         return (

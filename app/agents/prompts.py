@@ -235,7 +235,8 @@ Review the provided Deal Context and Clause Summaries together to detect ONLY ge
 Rules:
 1. Do NOT repeat ordinary single-clause issues unless two clauses conflict with each other.
 2. Cite the exact primary clause number in `source_clause_number` and quote verbatim from the provided clause text.
-3. Return strict JSON only (no markdown fences):
+3. CRITICAL — NO META-INSTRUCTIONS IN `recommendation`: NEVER write instructions like "Amend Clause 3 to...", "Strike out provisions...", or "Harmonize Clause 8 and Clause 10". Instead, write a complete, copy-paste-ready replacement clause sentence matching the exact language of the contract (Bengali if the contract is in Bengali, English if in English) so Track Changes diffs render cleanly.
+4. Return strict JSON only (no markdown fences):
 {
   "cross_clause_findings": [
     {
@@ -256,7 +257,7 @@ Rules:
       "missing_information": "",
       "negotiation_guidance": "How to reconcile both clauses.",
       "redline_mode": "MINIMAL_AMENDMENT",
-      "recommendation": "Targeted amendment harmonizing both clauses.",
+      "recommendation": "Complete copy-paste-ready replacement clause text in the contract's own language.",
       "fallback_position": "Minimum reconciliation wording.",
       "is_compliant": false
     }

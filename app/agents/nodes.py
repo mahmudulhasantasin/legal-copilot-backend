@@ -312,11 +312,15 @@ async def analyze_risk_node(state: dict) -> dict:
     deal_context_str = "\n".join(deal_ctx_lines)
 
     lang_instruction = (
-        "OUTPUT LANGUAGE: Write `issue_headline`, `explanation`, `commercial_impact`, `missing_information`, "
-        "`negotiation_guidance`, `recommendation`, and `fallback_position` in polished, formal Legal Bengali "
-        "(বাংলা), while keeping statutory Act names and JSON keys in English."
+        "OUTPUT LANGUAGE (STRICTLY BENGALI / বাংলা): The contract is in Bengali. Write ALL analytical and drafting fields "
+        "(`clause_title`, `issue_headline`, `explanation`, `commercial_impact`, `missing_information`, `negotiation_guidance`, "
+        "`counterparty_pushback`, `recommendation`, `fallback_position`) 100% in natural, formal Legal Bengali (বাংলা). "
+        "NEVER mix English instructions or English prose into `recommendation` or `explanation`; keep only official statutory "
+        "Act titles in `violated_law` clear (e.g. 'The Registration Act, 1908, Section 17A')."
         if language == "bn"
-        else "OUTPUT LANGUAGE: Write all analytical fields in concise, formal legal English."
+        else "OUTPUT LANGUAGE (STRICTLY ENGLISH): Write ALL analytical fields (`clause_title`, `issue_headline`, `explanation`, "
+        "`commercial_impact`, `missing_information`, `negotiation_guidance`, `counterparty_pushback`, `recommendation`, "
+        "`fallback_position`) strictly in crisp, formal legal English (zero Bengali suffixes or mixed prose)."
     )
 
     def _build_prompt(clause_list: List[Dict[str, Any]], compact: bool = False) -> str:
@@ -432,9 +436,11 @@ async def analyze_cross_clause_node(
 
     digest_text = "\n\n".join(digest_parts)[:14000]
     lang_note = (
-        "Write explanations and redlines in formal Legal Bengali (বাংলা)."
+        "OUTPUT LANGUAGE (STRICTLY BENGALI / বাংলা): Write ALL fields (`clause_title`, `issue_headline`, `explanation`, "
+        "`commercial_impact`, `negotiation_guidance`, `recommendation`, `fallback_position`) 100% in formal Legal Bengali (বাংলা). "
+        "NEVER write English instructions like 'Amend Clause...' inside `recommendation` — write clean copy-paste-ready Bengali clause text."
         if language == "bn"
-        else "Write explanations and redlines in crisp legal English."
+        else "OUTPUT LANGUAGE (STRICTLY ENGLISH): Write all explanations, redlines, and fallback wording in crisp legal English. Never write meta-instructions like 'Amend Clause...' in `recommendation`."
     )
 
     prompt = (
@@ -537,14 +543,14 @@ async def synthesize_summary_node(
             return {
                 "memo_summary": clean_txt,
                 "executive_decision": _deterministic_executive_decision(
-                    critical_or_high, moderate_risks, missing_provisions, domain_name, audited_for, deal_metadata
+                    critical_or_high, moderate_risks, missing_provisions, domain_name, audited_for, deal_metadata, language
                 ),
             }
     except Exception as e:
         logger.error(f"[synthesize_summary_node] Synthesis failed: {e}")
 
     fallback_decision = _deterministic_executive_decision(
-        critical_or_high, moderate_risks, missing_provisions, domain_name, audited_for, deal_metadata
+        critical_or_high, moderate_risks, missing_provisions, domain_name, audited_for, deal_metadata, language
     )
     return {
         "memo_summary": fallback_decision.pop("_fallback_summary"),
@@ -559,13 +565,72 @@ def _deterministic_executive_decision(
     domain_name: str,
     audited_for: str,
     deal_metadata: Optional[Dict[str, Any]] = None,
+    language: str = "en",
 ) -> Dict[str, Any]:
-    """Builds a grounded, non-contradictory fallback Executive Decision from actual findings."""
+    """Builds a grounded, non-contradictory fallback Executive Decision in EN or BN."""
+    is_bn = str(language or "").lower().startswith("bn")
     top_issues = []
     for r in (critical_or_high + moderate_risks)[:3]:
         cnum = r.get("source_clause_number") or r.get("clause_number") or "?"
-        headline = r.get("issue_headline") or r.get("clause_title") or "Unresolved clause risk"
-        top_issues.append(f"Clause {cnum}: {headline}")
+        headline = r.get("issue_headline") or r.get("clause_title") or ("অমীমাংসিত ঝুঁকি" if is_bn else "Unresolved clause risk")
+        prefix = f"ধারা {cnum}" if is_bn else f"Clause {cnum}"
+        top_issues.append(f"{prefix}: {headline}")
+
+    contract_val = (deal_metadata or {}).get("contract_value")
+
+    if is_bn:
+        party_bn = "ভেন্ডর / সেবাদাতা" if audited_for.upper() == "VENDOR" else ("উভয় পক্ষ" if audited_for.upper() == "NEUTRAL" else "ক্লায়েন্ট / ক্রেতা")
+        if len(critical_or_high) >= 3:
+            decision = "DO_NOT_SIGN"
+            bottom_line = (
+                f"বর্তমান খসড়ায় এই চুক্তিটি স্বাক্ষর করবেন না। {len(critical_or_high)}টি উচ্চ/সংকটপূর্ণ আইনি ও "
+                "বাণিজ্যিক ত্রুটি স্বাক্ষরের পূর্বেই সংশোধন করা আবশ্যক।"
+            )
+        elif critical_or_high or moderate_risks or missing_provisions:
+            decision = "SIGN_WITH_AMENDMENTS"
+            bottom_line = (
+                f"{len(critical_or_high)}টি উচ্চ ঝুঁকি ও {len(moderate_risks)}টি মধ্যম ঝুঁকি সংশোধন এবং "
+                f"{len(missing_provisions)}টি অনুপস্থিত ধারা সংযোজন সাপেক্ষে চুক্তিটি স্বাক্ষরযোগ্য।"
+            )
+        else:
+            decision = "READY_TO_SIGN"
+            bottom_line = "এই চুক্তিতে উল্লেখযোগ্য কোনো আইনি বা বাণিজ্যিক ত্রুটি পাওয়া যায়নি।"
+
+        exposure = (
+            f"চুক্তির মূল্য ({contract_val}) এবং অনির্ধারিত কর ও দায়বদ্ধতার শর্ত {party_bn}-কে বড় আর্থিক ও আইনি ঝুঁকির মুখে ফেলতে পারে।"
+            if (contract_val and critical_or_high)
+            else (
+                f"চুক্তিতে {len(critical_or_high)}টি উচ্চ এবং {len(moderate_risks)}টি মধ্যম মাত্রার ঝুঁকিপূর্ণ ধারা সংশোধন প্রয়োজন।"
+                if (critical_or_high or moderate_risks)
+                else "বাংলাদেশের প্রচলিত বাণিজ্যিক মানদণ্ড অনুযায়ী ঝুঁকি তুলনামূলকভাবে কম।"
+            )
+        )
+        if critical_or_high or moderate_risks:
+            fallback_summary = (
+                f"{party_bn}-এর স্বার্থে পরিচালিত এই পর্যালোচনায় মোট {len(critical_or_high)}টি উচ্চ/সংকটপূর্ণ এবং "
+                f"{len(moderate_risks)}টি মধ্যম ঝুঁকি চিহ্নিত হয়েছে"
+                + (f", এবং {len(missing_provisions)}টি প্রয়োজনীয় সুরক্ষা ধারা অনুপস্থিত রয়েছে।" if missing_provisions else "।")
+                + (f" প্রধান ঝুঁকিগুলোর মধ্যে রয়েছে: {'; '.join(top_issues)}।" if top_issues else "")
+                + "\n\n"
+                + f"{bottom_line} স্বাক্ষরের পূর্বে সব আবশ্যিক সংশোধনী ও অনুপস্থিত ধারা চূড়ান্ত করে নিন।"
+            )
+        else:
+            fallback_summary = (
+                f"{party_bn}-এর স্বার্থে পরিচালিত এই চুক্তি পর্যালোচনায় বাংলাদেশের প্রচলিত আইন বা বাণিজ্যিক "
+                "মানদণ্ডের সাথে বড় কোনো অসঙ্গতি বা নিষিদ্ধ শর্ত পাওয়া যায়নি।"
+            )
+        return {
+            "decision": decision,
+            "bottom_line": bottom_line,
+            "top_issues": top_issues,
+            "exposure_summary": exposure,
+            "next_steps": [
+                "আবশ্যিক (MUST_FIX) ধারাগুলোর প্রস্তাবিত রেডলাইন প্রতিপক্ষের কাছে পাঠান।",
+                "অর্থ পরিশোধের সময়সীমা, কর/ভ্যাট (TDS/VDS) ও ডেলিভারি শর্ত লিখিতভাবে স্পষ্ট করুন।",
+                "স্বাক্ষরের পূর্বে স্ট্যাম্প আইন, ১৮৯৯ এবং নিবন্ধন আনুষ্ঠানিকতা সম্পন্ন করুন।",
+            ],
+            "_fallback_summary": fallback_summary,
+        }
 
     if len(critical_or_high) >= 3:
         decision = "DO_NOT_SIGN"
@@ -583,7 +648,6 @@ def _deterministic_executive_decision(
         decision = "READY_TO_SIGN"
         bottom_line = f"No material statutory or commercial defects were identified in this {domain_name}."
 
-    contract_val = (deal_metadata or {}).get("contract_value")
     exposure = (
         f"Contract value ({contract_val}) and unallocated tax/liability provisions expose the {audited_for} to disproportionate risk."
         if (contract_val and critical_or_high)

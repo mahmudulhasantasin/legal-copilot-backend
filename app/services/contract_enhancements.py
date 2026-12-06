@@ -122,6 +122,7 @@ def run_deal_preference_checks(
     clauses_ast: List[Dict[str, Any]],
     full_text: str,
     prefs: Dict[str, Any],
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     """
     Deterministic verification of quick deal preferences against extracted clauses.
@@ -130,6 +131,7 @@ def run_deal_preference_checks(
     if not prefs or not clauses_ast:
         return []
 
+    is_bn = str(language or "").lower().startswith("bn")
     findings: List[Dict[str, Any]] = []
     norm_full = _norm(full_text)
 
@@ -290,11 +292,13 @@ def extract_source_pages(page_marked_text: str, max_chars: int = 45000) -> List[
 def extract_deadlines_timeline(
     clauses_ast: List[Dict[str, Any]],
     deal_metadata: Optional[Dict[str, Any]] = None,
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     """
     Deterministically builds an Obligation & Deadline Timeline from contract clauses
     and deal metadata so users see every notice window, payment deadline, and renewal trigger.
     """
+    is_bn = str(language or "").lower().startswith("bn")
     events: List[Dict[str, Any]] = []
     seen: set[str] = set()
 
@@ -302,9 +306,9 @@ def extract_deadlines_timeline(
         events.append({
             "window": str(deal_metadata["execution_date"]),
             "category": "EXECUTION",
-            "title": "Execution / Effective Date",
-            "party": "All Parties",
-            "source_clause": "Header",
+            "title": "চুক্তি সম্পাদন / কার্যকরের তারিখ" if is_bn else "Execution / Effective Date",
+            "party": "উভয় পক্ষ" if is_bn else "All Parties",
+            "source_clause": "শিরোনাম" if is_bn else "Header",
             "page_number": 1,
         })
 
