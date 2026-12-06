@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import asyncio
 import uuid
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from fastapi import UploadFile
 from pypdf import PdfReader
 import docx
