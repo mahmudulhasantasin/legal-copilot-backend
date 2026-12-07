@@ -20,6 +20,7 @@ from app.core.pricing import (
     CUSTOM_TOPUP_MAX_BDT,
     CUSTOM_TOPUP_MIN_BDT,
     calculate_custom_topup_credits,
+    get_public_service_costs,
 )
 from app.core.security import get_current_user
 from app.models.audit import (
@@ -211,9 +212,13 @@ class PaymentView(BaseModel):
 class PackageView(BaseModel):
     id: int
     name: str
+    tier: Optional[str] = None
     description: Optional[str]
     price_bdt: float
+    base_credits: int = 0
+    bonus_credits: int = 0
     total_credits: int
+    applies_to: str = "ALL"
     badge_text: Optional[str]
     display_order: int
 
@@ -239,6 +244,7 @@ async def get_payment_gateway_config():
             "Rocket",
             "NetBanking",
         ],
+        "service_costs": get_public_service_costs(),
     }
 
 
@@ -270,9 +276,13 @@ async def list_available_packages(
         PackageView(
             id=p.id,
             name=p.name,
+            tier=p.tier.value if hasattr(p.tier, "value") else (str(p.tier) if p.tier else None),
             description=p.description,
             price_bdt=float(p.price_bdt),
+            base_credits=p.base_credits,
+            bonus_credits=p.bonus_credits,
             total_credits=p.total_credits,
+            applies_to=p.applies_to,
             badge_text=p.badge_text,
             display_order=p.display_order,
         )
