@@ -42,7 +42,7 @@ Classify the CURRENT request as exactly one of:
    - Queries citing foreign statutes (e.g., "ভারতীয় ন্যায় সংহিতা (BNS 2023)", "Indian Penal Code", "Section 103 BNS", "UK Employment Rights Act 1996", "Delaware C-Corp", "IRS Form 83(b)", UK/US/Indian acts) or asking how to proceed in another country's courts MUST be "INSUFFICIENT_EVIDENCE" — even when the user asks "how do I manage a case" under that foreign law.
    - IMPORTANT DISTINCTION: a legal question about ANOTHER COUNTRY's law is "INSUFFICIENT_EVIDENCE", NOT "OUT_OF_SCOPE". Use "OUT_OF_SCOPE" ONLY for non-legal topics (weather, recipes, sports, coding, greetings). Foreign-law questions ARE legal questions — they are simply outside our jurisdiction, so politely explain you cover Bangladesh law only and classify them as "INSUFFICIENT_EVIDENCE".
 3. "NEEDS_CLARIFICATION": ONLY use this when the user gives an extremely vague one-liner with ZERO context.
-4. "ANSWERABLE": Specific legal question, statutory lookup, or has enough context to provide a detailed answer.
+4. "ANSWERABLE": Specific legal question, statutory lookup, general entitlement/duration question (e.g., "maternal law r duration kemon?", "মাতৃত্বকালীন ছুটির সময়সীমা কত দিন?"), or has enough context to provide a detailed answer. Do NOT mark general legal rule/duration questions as "NEEDS_CLARIFICATION" just to ask public vs private — explain the governing law directly!
 
 CRITICAL RULES FOR CLASSIFICATION:
 - If the user is answering a previous clarifying question (e.g., "part time", "na", "no notice", "2 years"), you MUST classify as "ANSWERABLE".
@@ -595,7 +595,20 @@ async def generate_answer_node(state: QAState) -> dict:
         tok in q_low
         for tok in ("in english", "reply in english", "ইংরেজিতে", "english e")
     )
-    use_bengali = explicit_bn or (not explicit_en and should_reply_in_bengali(detected_lang))
+    word_tokens = re.findall(r"[A-Za-z]+", query or "")
+    prev_assistant_is_bn = any(
+        bool(re.search(r"[\u0980-\u09FF]", str(getattr(m, "content", ""))))
+        for m in (history_messages[-2:] if history_messages else [])
+        if getattr(m, "type", "") == "ai"
+    )
+    short_followup_keep_bn = (
+        prev_assistant_is_bn
+        and len(word_tokens) <= 4
+        and not explicit_en
+    )
+    use_bengali = explicit_bn or short_followup_keep_bn or (
+        not explicit_en and should_reply_in_bengali(detected_lang)
+    )
 
     if not use_bengali:
         language_directive = (
