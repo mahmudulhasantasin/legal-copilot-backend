@@ -39,7 +39,15 @@ TIER_LIMITS: Dict[str, Dict[str, Any]] = {
         "monthly_total_chats": None,
         "rolling_summary": True,
     },
+    "DEMO_UNLIMITED": {
+        "active_sessions": -1,
+        "messages_per_session": 200000,
+        "monthly_total_chats": None,
+        "rolling_summary": True,
+    },
 }
+
+DEMO_GENERAL_EMAIL = "demo.general@contractmind.ai"
 
 CONTRACT_REVIEW_LIMITS: Dict[str, int] = {
     "max_sessions_per_contract": 3,
@@ -71,7 +79,21 @@ def get_tier_key(user: "User") -> str:
     return user.subscription_tier.value if user.subscription_tier else "FREE"
 
 
+def is_unlimited_demo_user(user: "User") -> bool:
+    """Official demo general account or DB-granted ENTERPRISE-tier general tester account."""
+    from app.models.user import UserRole, SubscriptionTier
+
+    if getattr(user, "role", None) != UserRole.GENERAL:
+        return False
+    if getattr(user, "subscription_tier", None) == SubscriptionTier.ENTERPRISE:
+        return True
+    email = (getattr(user, "email", "") or "").strip().lower()
+    return email == DEMO_GENERAL_EMAIL
+
+
 def get_chat_limits(user: "User") -> Dict[str, Any]:
+    if is_unlimited_demo_user(user):
+        return TIER_LIMITS["DEMO_UNLIMITED"]
     return TIER_LIMITS.get(get_tier_key(user), TIER_LIMITS["FREE"])
 
 

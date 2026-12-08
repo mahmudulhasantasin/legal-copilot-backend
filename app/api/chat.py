@@ -20,7 +20,8 @@ from app.core.tier_limits import (
     get_session_limit, 
     get_max_active_sessions,
     get_monthly_chat_cap,
-    should_generate_summary
+    should_generate_summary,
+    is_unlimited_demo_user,
 )
 from app.models.user import User, UserRole, CreditTxType
 from app.models.chat import ChatSession, ChatMessage, ChatMode
@@ -246,7 +247,7 @@ async def create_session(
     return {
         "session_id": session.id,
         "mode": session.session_mode,
-        "message_limit": session.session_limit,
+        "message_limit": get_session_limit(current_user) if is_unlimited_demo_user(current_user) else session.session_limit,
         "title": session.title
     }
 
@@ -272,7 +273,7 @@ async def list_sessions(
             "title": s.title,
             "mode": s.session_mode,
             "message_count": s.message_count,
-            "message_limit": s.session_limit,
+            "message_limit": get_session_limit(current_user) if is_unlimited_demo_user(current_user) else s.session_limit,
             "created_at": s.created_at,
             "updated_at": s.updated_at,
         }
@@ -302,7 +303,7 @@ async def get_session_history(
         "session_id": session.id,
         "mode": session.session_mode,
         "message_count": session.message_count,
-        "message_limit": session.session_limit,
+        "message_limit": get_session_limit(current_user) if is_unlimited_demo_user(current_user) else session.session_limit,
         "messages": [
             {
                 "role": m.role,
@@ -567,7 +568,7 @@ async def process_chat_query(
     if not session or session.is_closed:
         raise HTTPException(404, "Session not found or closed.")
 
-    if session.is_full:
+    if session.is_full and not is_unlimited_demo_user(current_user):
         raise HTTPException(
             status_code=403,
             detail=f"Session limit reached ({session.session_limit} messages). Please start a new session."

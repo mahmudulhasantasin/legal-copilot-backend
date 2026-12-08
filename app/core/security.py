@@ -15,6 +15,7 @@ from app.core.database import get_db
 from app.core.tier_limits import (
     get_tier_key,
     get_session_limit,
+    is_unlimited_demo_user,
     LAWYER_MONTHLY_FREE_CHAT_CREDITS,
 )
 
@@ -435,6 +436,8 @@ async def check_and_deduct_credits(
         return {"source": "enterprise_pool", "deducted": cost, "remaining": enterprise.credit_balance}
 
     locked_user = await _lock_user(db, user.id)
+    if is_unlimited_demo_user(locked_user) and locked_user.credit_balance < cost:
+        locked_user.credit_balance = 99999
     if locked_user.credit_balance < cost:
         raise CreditError(f"Insufficient credits. Need {cost}, have {locked_user.credit_balance}.")
     locked_user.credit_balance -= cost

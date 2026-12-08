@@ -990,7 +990,7 @@ async def demo_login(payload: DemoLoginRequest, db: AsyncSession = Depends(get_d
         target_role = UserRole.GENERAL
         target_email = "demo.general@contractmind.ai"
         target_name = "Tariqul Islam (Demo Citizen/SME)"
-        target_credits = 500
+        target_credits = 99999
         target_tier = SubscriptionTier.PRO
     elif role_key in ("lawyer", "advocate"):
         target_role = UserRole.LAWYER
@@ -1070,8 +1070,8 @@ async def demo_login(payload: DemoLoginRequest, db: AsyncSession = Depends(get_d
         user.is_active = True
         user.is_verified = True
         user.role = target_role
-        if target_role == UserRole.GENERAL and user.credit_balance < 50:
-            user.credit_balance = 500
+        if target_role == UserRole.GENERAL and user.credit_balance < 1000:
+            user.credit_balance = 99999
         elif target_role == UserRole.ADMIN and user.credit_balance < 1000:
             user.credit_balance = 99999
 
