@@ -165,7 +165,8 @@ class CitationVerifier:
         # 2. Verify Statutory Sections via MCP (single shared session, with local regex fallback)
         pending_sections: List[Tuple[dict, str, str]] = []
         for sec in cited_sections:
-            act_name = str(sec.get("act", ""))
+            raw_act_name = str(sec.get("act", ""))
+            act_name = re.sub(r"\s*\(as amended by [^)]+\)", "", raw_act_name, flags=re.IGNORECASE).strip()
             sec_num = str(sec.get("section", ""))
 
             # Clean up section number just in case LLM outputs "Section 73" or "Section ১৭ (ধারা ৪৭ এর সংশোধন)"
