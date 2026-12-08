@@ -106,6 +106,7 @@ MIME_TO_EXT: Dict[str, str] = {
     "audio/x-wav": ".wav",
     "audio/wave": ".wav",
     "audio/mp4": ".m4a",
+    "video/mp4": ".m4a",
     "audio/m4a": ".m4a",
     "audio/x-m4a": ".m4a",
     "audio/aac": ".m4a",
@@ -172,13 +173,13 @@ def normalize_audio_upload(
     if not ext:
         ext = MIME_TO_EXT.get(clean_mime, ".webm")
     elif clean_mime and clean_mime in MIME_TO_EXT:
-        expected_mime = "audio/webm" if clean_mime == "video/webm" else clean_mime
+        expected_mime = "audio/webm" if clean_mime == "video/webm" else ("audio/mp4" if clean_mime == "video/mp4" else clean_mime)
         if EXT_TO_MIME.get(ext) != expected_mime:
             ext = MIME_TO_EXT[clean_mime]
 
     resolved_mime = EXT_TO_MIME.get(ext, "audio/webm")
     if clean_mime and clean_mime in MIME_TO_EXT:
-        resolved_mime = "audio/webm" if clean_mime == "video/webm" else clean_mime
+        resolved_mime = "audio/webm" if clean_mime == "video/webm" else ("audio/mp4" if clean_mime == "video/mp4" else clean_mime)
 
     groq_ext = ".ogg" if ext == ".opus" else ext
     safe_stem = re.sub(r"[^A-Za-z0-9_-]", "", Path(raw_name).stem) or "voice"

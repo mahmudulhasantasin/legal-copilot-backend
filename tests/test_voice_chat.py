@@ -51,6 +51,14 @@ def test_normalize_audio_upload_accepts_browser_codecs():
     assert name4 == "voice.m4a"
     assert mime4 == "audio/mp4"
 
+    name5, mime5 = voice_svc.normalize_audio_upload("safari.mp4", "video/mp4")
+    assert name5 == "safari.mp4"
+    assert mime5 == "audio/mp4"
+
+    name6, mime6 = voice_svc.normalize_audio_upload("voice.webm", "video/mp4")
+    assert name6 == "voice.m4a"
+    assert mime6 == "audio/mp4"
+
 
 def test_normalize_audio_upload_rejects_unsupported_formats():
     with pytest.raises(HTTPException) as exc:
@@ -436,6 +444,13 @@ async def test_chat_voice_endpoints_enforce_size_and_return_responses(monkeypatc
     )
     assert wav_resp.media_type == "audio/wav"
     assert wav_resp.headers["X-TTS-Provider"] == "gemini-tts"
+
+    # Long Markdown answer (>6000 raw chars) should be accepted cleanly by VoiceTtsRequest
+    long_markdown = ("[ধারা ২৬](https://bdlaws.minlaw.gov.bd/act-952.html) অনুযায়ী নোটিশ। " * 120).strip()
+    assert len(long_markdown) > 6000
+    long_req = VoiceTtsRequest(text=long_markdown)
+    assert len(long_req.text) > 6000
+    assert len(voice_svc.prepare_text_for_tts(long_req.text)) <= voice_svc.MAX_TTS_CHARS
 
 
 @pytest.mark.asyncio

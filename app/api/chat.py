@@ -769,7 +769,7 @@ class VoiceTranscribeResponse(BaseModel):
 
 
 class VoiceTtsRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=6000)
+    text: str = Field(..., min_length=1, max_length=20000)
     language: Optional[str] = Field(default=None, max_length=16)
     voice: Optional[str] = Field(default=None, max_length=64)
     rate: Optional[str] = Field(default=None, max_length=12)
