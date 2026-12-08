@@ -168,11 +168,12 @@ class CitationVerifier:
             act_name = str(sec.get("act", ""))
             sec_num = str(sec.get("section", ""))
 
-            # Clean up section number just in case LLM outputs "Section 73" instead of "73"
+            # Clean up section number just in case LLM outputs "Section 73" or "Section ১৭ (ধারা ৪৭ এর সংশোধন)"
+            sec_no_parens = re.sub(r"\([^)]{5,}\)", "", sec_num)
             sec_num_clean = re.sub(
                 r'(section|sec\.?|article|art\.?|ধারা|অনুচ্ছেদ|[\{\}\[\]\(\)])',
                 '',
-                sec_num,
+                sec_no_parens,
                 flags=re.IGNORECASE,
             ).strip()
 

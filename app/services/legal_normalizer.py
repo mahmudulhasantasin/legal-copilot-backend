@@ -337,11 +337,20 @@ def latest_amendments_for(act_name: str, limit: int = 2) -> List[str]:
     """Newer amendment enactments that share the same base-act stem."""
     if not act_name:
         return []
-    base_year = extract_year(act_name) or 0
-    matches = []
-    for year, canonical in _LATEST_AMENDMENTS_BY_STEM.get(_act_stem(act_name), []):
-        if year > base_year and canonical != act_name:
-            matches.append(canonical)
-        if len(matches) >= limit:
-            break
-    return matches
+    resolved = resolve_act_robust(act_name) or act_name
+    base_year = extract_year(resolved) or extract_year(act_name) or 0
+    candidate_stems = []
+    for candidate in (resolved, act_name):
+        stem = _act_stem(candidate)
+        if stem and stem not in candidate_stems:
+            candidate_stems.append(stem)
+
+    seen_canon = set()
+    candidates = []
+    for stem in candidate_stems:
+        for year, canonical in _LATEST_AMENDMENTS_BY_STEM.get(stem, []):
+            if year > base_year and canonical not in (act_name, resolved) and canonical not in seen_canon:
+                seen_canon.add(canonical)
+                candidates.append((year, canonical))
+    candidates.sort(reverse=True)
+    return [canonical for _, canonical in candidates[:limit]]

@@ -85,3 +85,41 @@ async def test_classify_query_node_bypasses_router_for_2026_acts(monkeypatch):
     })
     assert out["query_type"] == "ANSWERABLE"
     assert out["final_answer"] is None
+
+
+def test_cross_language_english_labour_act_expands_2026_amendment():
+    from app.services.legal_normalizer import resolve_act_robust, latest_amendments_for
+
+    assert resolve_act_robust("Bangladesh Labour Act, 2006") == "বাংলাদেশ শ্রম আইন, ২০০৬"
+    assert resolve_act_robust("Bangladesh Labour (Amendment) Act, 2026") == "বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬"
+    amends = latest_amendments_for("Bangladesh Labour Act, 2006")
+    assert "বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬" in amends
+
+
+@pytest.mark.asyncio
+async def test_verifier_strips_parenthetical_notes_from_section_citations(monkeypatch):
+    from app.services.verifier import CitationVerifier
+
+    calls = []
+
+    async def fake_mcp(act_name, sec_num):
+        calls.append((act_name, sec_num))
+        return sec_num in {"১৭", "46"}
+
+    monkeypatch.setattr("app.services.verifier._call_remote_verify_mcp", fake_mcp)
+
+    v = CitationVerifier()
+    res = await v.verify_structured_response(
+        {
+            "cited_sections": [
+                {"act": "বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬", "section": "Section ১৭ (ধারা ৪৭ এর সংশোধন)"},
+                {"act": "বাংলাদেশ শ্রম আইন, ২০০৬", "section": "Section 46"},
+            ]
+        },
+        [],
+    )
+    assert calls == [
+        ("বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬", "১৭"),
+        ("বাংলাদেশ শ্রম আইন, ২০০৬", "46"),
+    ]
+    assert res["all_valid"] is True

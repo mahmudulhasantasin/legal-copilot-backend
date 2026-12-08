@@ -122,7 +122,7 @@ async def _format_agent_output(structured_response: dict, raw_answer: str, retri
         if verified_sec_map.get(key, False):
             final_sections.append(CitedSectionDetail(
                 act=s.get("act", ""),
-                section_number=s.get("section", ""),
+                section_number=re.sub(r"\s*\([^)]{5,}\)", "", str(s.get("section", ""))).strip(),
                 title=s.get("title", "Statutory Provision"),
                 provision_summary=s.get("provision_summary", ""),
                 relevance=s.get("relevance", "Primary statutory grounding.")

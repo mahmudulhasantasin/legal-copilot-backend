@@ -521,6 +521,9 @@ async def generate_answer_node(state: QAState) -> dict:
             header_info = f"{act} | Section: {sec}".strip(" |")
             if title:
                 header_info += f" ({title})"
+            pub_date = (d.get("metadata") or {}).get("published_date", "")
+            if pub_date:
+                header_info += f" | Published: {pub_date}"
             
             # Truncate statutory document text to 1500 chars to avoid TPM limit overflow
             truncated_text = text[:1500] + "...[TRUNCATED]" if len(text) > 1500 else text
