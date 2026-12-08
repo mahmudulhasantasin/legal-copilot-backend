@@ -1,7 +1,8 @@
 import json
 import re
 import os
-from typing import List, Optional
+import unicodedata
+from typing import List, Optional, Set
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ALIAS_FILE_PATH = os.path.join(BASE_DIR, "../../act_aliases.json")
@@ -36,27 +37,34 @@ def resolve_act(act_name: str) -> Optional[str]:
         return None
     
     cleaned = act_name.strip().lower()
+    cleaned_nfc = unicodedata.normalize("NFC", cleaned)
     
-    # Direct match
+    # Direct match (prefer NFC so modernized 2026 aliases win over legacy NFD keys)
+    if cleaned_nfc in ACT_ALIASES:
+        return ACT_ALIASES[cleaned_nfc]
     if cleaned in ACT_ALIASES:
         return ACT_ALIASES[cleaned]
     
     # Without year (e.g., "the contract act")
     no_year = re.sub(r'[,|৷]\s*(18|19|20|১৮|১৯|২০)\d{2}', '', cleaned).strip()
+    no_year_nfc = unicodedata.normalize("NFC", no_year)
+    if no_year_nfc in ACT_ALIASES:
+        return ACT_ALIASES[no_year_nfc]
     if no_year in ACT_ALIASES:
         return ACT_ALIASES[no_year]
     
     # Bengali spelling normalization
     def norm_bn(s):
+        s = unicodedata.normalize("NFC", s)
         return (s.replace("ণ", "ন").replace("ূ", "ু").replace("ী", "ি")
                  .replace("শ", "স").replace("ষ", "স").replace("ড়", "ড"))
     
-    norm_input = norm_bn(cleaned)
+    norm_input = norm_bn(cleaned_nfc)
     
     for key, val in ACT_ALIASES.items():
         if norm_bn(key) == norm_input:
             return val
-        if no_year and norm_bn(key) == norm_bn(no_year):
+        if no_year and norm_bn(key) == norm_bn(no_year_nfc):
             return val
     
     return None
@@ -73,17 +81,26 @@ def resolve_act_robust(act_name: str) -> Optional[str]:
         return None
 
     raw = act_name.strip()
-    candidates = set()
+    # Ordered, de-duplicated candidates: the exact name (and its casing /
+    # "the " variants) MUST be tried before year-stripped fallbacks, otherwise
+    # a same-named older act (e.g. "... (Amendment) Act, 2023" vs ", 2026")
+    # could win depending on set-iteration order.
+    candidates = []
+    seen = set()
 
     def _add(s: str):
         s = s.strip()
-        if s:
-            candidates.add(s)
-            candidates.add(s.lower())
-            if not s.lower().startswith("the "):
-                candidates.add("the " + s.lower())
-            if s.lower().startswith("the "):
-                candidates.add(s[4:].strip().lower())
+        if not s:
+            return
+        for variant in (
+            s,
+            s.lower(),
+            ("the " + s.lower()) if not s.lower().startswith("the ") else None,
+            (s[4:].strip().lower()) if s.lower().startswith("the ") else None,
+        ):
+            if variant and variant not in seen:
+                seen.add(variant)
+                candidates.append(variant)
 
     _add(raw)
 
@@ -92,12 +109,23 @@ def resolve_act_robust(act_name: str) -> Optional[str]:
     if comma_fixed != raw:
         _add(comma_fixed)
 
-    # Add year-stripped variant
+    # Add variants with parentheses around amendment-related words.
+    # Users often type "সরকারি চাকরি সংশোধন আইন ২০২৬" without parens,
+    # but alias keys store "সরকারি চাকরি (সংশোধন) আইন, ২০২৬" with parens.
+    for paren_word in ("সংশোধন", "দ্বিতীয় সংশোধন", "অধ্যাদেশ", "তৃতীয় সংশোধন"):
+        if paren_word in raw and f"({paren_word})" not in raw:
+            paren_variant = raw.replace(paren_word, f"({paren_word})")
+            _add(paren_variant)
+            paren_comma = re.sub(r'\s+((?:18|19|20|১৮|১৯|২০)\d{2})$', r', \1', paren_variant)
+            if paren_comma != paren_variant:
+                _add(paren_comma)
+
+    # Add year-stripped variant (last resort: may map to an older same-named act)
     no_year = re.sub(r'[,|৷]\s*(?:18|19|20|১৮|১৯|২০)\d{2}', '', raw).strip()
     if no_year != raw:
         _add(no_year)
 
-    # Try each candidate through the base resolver
+    # Try each candidate through the base resolver, in priority order
     for c in candidates:
         resolved = resolve_act(c)
         if resolved:
@@ -166,3 +194,154 @@ def get_section_variants(section_text: str) -> List[str]:
         variants.add(base)
         
     return list(variants)
+
+
+# ---------------------------------------------------------------------------
+# Deterministic act detection (query text -> canonical act names)
+# ---------------------------------------------------------------------------
+# The LLM query analyzer tends to collapse explicit amendment references
+# (e.g. "শ্রম সংশোধন আইন ২০২৬") into the base act ("Labour Act"), which then
+# resolves to the older 2006 statute. These helpers match act names in the
+# query directly against the alias catalog so the exact enacted version wins.
+
+_YEAR_TOKEN = re.compile(r"(?:18|19|20)\d{2}")
+
+_BN_MONTHS = {
+    "জানুয়ারি": 1, "ফেব্রুয়ারি": 2, "মার্চ": 3, "এপ্রিল": 4,
+    "মে": 5, "জুন": 6, "জুলাই": 7, "আগস্ট": 8,
+    "সেপ্টেম্বর": 9, "অক্টোবর": 10, "নভেম্বর": 11, "ডিসেম্বর": 12,
+}
+_EN_MONTHS = {
+    name: i for i, name in enumerate(
+        ["january", "february", "march", "april", "may", "june", "july",
+         "august", "september", "october", "november", "december"], start=1)
+}
+
+_AMENDMENT_WORDS = ("সংশোধনী", "সংশোধন", "amendment")
+
+
+def _signature(text: str, strip_year: bool = True) -> str:
+    """Punctuation/case/space-insensitive form used for substring matching."""
+    value = unicodedata.normalize("NFC", str(text or "")).translate(BN_TO_EN).lower()
+    if strip_year:
+        value = _YEAR_TOKEN.sub("", value)
+    return re.sub(r"[^\w\u0980-\u09FF]+", "", value)
+
+
+def extract_year(text: str) -> Optional[int]:
+    """Return the first 4-digit enactment year found, in ASCII or Bengali digits."""
+    match = _YEAR_TOKEN.search(str(text or "").translate(BN_TO_EN))
+    return int(match.group()) if match else None
+
+
+def extract_years(text: str) -> Set[int]:
+    """Return all 4-digit enactment years found in text, in ASCII or Bengali digits."""
+    return {int(m) for m in _YEAR_TOKEN.findall(str(text or "").translate(BN_TO_EN))}
+
+
+def parse_published_date(value: str) -> tuple:
+    """Chronological sort key for gazette dates like '১০ এপ্রিল, ২০২৬'."""
+    if not value:
+        return (0, 0, 0)
+    text = str(value).translate(BN_TO_EN).lower()
+    year = extract_year(text) or 0
+    day_match = re.search(r"\d{1,2}", text)
+    day = int(day_match.group()) if day_match else 0
+    month = 0
+    for name, number in _BN_MONTHS.items():
+        if name in text:
+            month = number
+            break
+    if not month:
+        for name, number in _EN_MONTHS.items():
+            if name in text:
+                month = number
+                break
+    return (year, month, day)
+
+
+_DETECT_MIN_KEY_LEN = 6
+
+# Longest alias keys first so the most specific act name wins.
+_ALIAS_SIGNATURES = sorted(
+    (
+        (_signature(key), key, canonical)
+        for key, canonical in ACT_ALIASES.items()
+        if len(_signature(key)) >= _DETECT_MIN_KEY_LEN
+    ),
+    key=lambda item: len(item[0]),
+    reverse=True,
+)
+
+_CANONICAL_ACTS = sorted(set(ACT_ALIASES.values()))
+
+
+def detect_acts_in_query(query: str, limit: int = 4) -> List[str]:
+    """
+    Find act names explicitly mentioned in the user query, returning canonical
+    enactment names in order of specificity (longest match first).
+
+    Handles punctuation/parenthesis/spacing differences and honours an explicit
+    year in the query so "শ্রম আইন ২০০৬" does not resolve to the 2026 amendment.
+    """
+    q_sig = _signature(query)
+    if len(q_sig) < _DETECT_MIN_KEY_LEN:
+        return []
+
+    query_years = extract_years(query)
+    found: List[str] = []
+    taken = set()
+
+    for key_sig, key, canonical in _ALIAS_SIGNATURES:
+        if key_sig not in q_sig:
+            continue
+        if canonical in taken:
+            continue
+        if query_years:
+            canonical_year = extract_year(canonical)
+            key_year = extract_year(key)
+            if key_year and key_year not in query_years:
+                continue
+            if not key_year and canonical_year and canonical_year not in query_years:
+                continue
+        taken.add(canonical)
+        found.append(canonical)
+        if len(found) >= limit:
+            break
+
+    return found
+
+
+def _act_stem(name: str) -> str:
+    """Base-act identity with amendment qualifiers and years removed."""
+    value = _YEAR_TOKEN.sub("", str(name or "").translate(BN_TO_EN))
+    value = re.sub(r"[\(\)\[\],।]", " ", value)
+    for word in _AMENDMENT_WORDS:
+        value = re.sub(word, " ", value, flags=re.IGNORECASE)
+    return re.sub(r"[^\w\u0980-\u09FF]+", "", value.lower())
+
+
+_LATEST_AMENDMENTS_BY_STEM = {}
+for _canonical in _CANONICAL_ACTS:
+    _lower = _canonical.lower()
+    if not any(word in _lower for word in _AMENDMENT_WORDS):
+        continue
+    _LATEST_AMENDMENTS_BY_STEM.setdefault(_act_stem(_canonical), []).append(
+        (extract_year(_canonical) or 0, _canonical)
+    )
+for _stem in _LATEST_AMENDMENTS_BY_STEM:
+    _LATEST_AMENDMENTS_BY_STEM[_stem].sort(reverse=True)
+
+
+def latest_amendments_for(act_name: str, limit: int = 2) -> List[str]:
+    """Newer amendment enactments that share the same base-act stem."""
+    if not act_name:
+        return []
+    base_year = extract_year(act_name) or 0
+    matches = []
+    for year, canonical in _LATEST_AMENDMENTS_BY_STEM.get(_act_stem(act_name), []):
+        if year > base_year and canonical != act_name:
+            matches.append(canonical)
+        if len(matches) >= limit:
+            break
+    return matches

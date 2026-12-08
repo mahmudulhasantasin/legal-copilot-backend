@@ -79,6 +79,7 @@ CRITICAL RULES FOR ACT EXTRACTION:
    - Add ["Penal Code", "Code of Criminal Procedure", "Constitution"] to `detected_acts`.
    - Infer relevant sections such as ["302", "300", "201", "33"] to `inferred_sections`.
    - In `optimized_query`, expand with terms like "surrender magistrate police arrest legal defense Article 33 Penal Code 302 201 CrPC 340".
+9. PRESERVE AMENDMENT QUALIFIERS AND YEARS: If the user names an amendment act or a specific year, copy that exact qualifier and year into `detected_acts` verbatim. Do NOT collapse "শ্রম সংশোধন আইন ২০২৬" / "Labour (Amendment) Act, 2026" / "Finance Act 2026" into the base act ("Labour Act" / "Finance Act"). Include the base act name only when the user did not mention an amendment or year.
 
 Respond ONLY with a strict JSON object:
 {

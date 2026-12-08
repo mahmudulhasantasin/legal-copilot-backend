@@ -15,7 +15,7 @@ from app.core.security import detect_language, should_reply_in_bengali
 from app.agents.prompts import SYSTEM_QA_PROMPT
 from app.agents.state import QAState
 from app.services.llm_provider import get_llm
-from app.services.legal_normalizer import normalize_section
+from app.services.legal_normalizer import detect_acts_in_query, normalize_section
 from app.services.retriever import hybrid_retriever
 # ✅ NEW: Import query analyzer for MCP search optimization
 from app.services.query_analyzer import analyze_query_dynamically
@@ -253,13 +253,15 @@ async def classify_query_node(state: QAState) -> dict:
         logger.info("[classify_query_node] Bypassing LLM router: User is answering previous clarification.")
         return {"final_answer": None, "query_type": "ANSWERABLE", "needs_case_law": True, "retrieved_docs": [], "citation_verified": False}
 
-    # Fast-path: bypass router if the user explicitly references a specific section or article
-    if re.search(
+    # Fast-path: bypass router if the user explicitly references a specific section, article, or known BD Act
+    # (prevents LLM routers with older training cutoffs from misclassifying 2026 enactments as OUT_OF_SCOPE)
+    has_explicit_ref = bool(re.search(
         r"(?:(?:section|article|ধারা|অনুচ্ছেদ|dhara[ry]?|onucched)\s*[০-৯0-9]+|[০-৯0-9]+\s*(?:নং\s*|no\.?\s*)?(?:ধারা|অনুচ্ছেদ|dhara[ry]?|onucched))",
         query,
         re.IGNORECASE,
-    ):
-        logger.info("[classify_query_node] Bypassing LLM router (Explicit Section/Article detected).")
+    ))
+    if has_explicit_ref or detect_acts_in_query(query):
+        logger.info("[classify_query_node] Bypassing LLM router (Explicit Section/Article or Known Act detected).")
         
         # Check if the query also requests case law precedents
         needs_case_law = any(k in query.lower() for k in _CASE_LAW_KEYWORDS)

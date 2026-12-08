@@ -1,4 +1,5 @@
 """Verify new acts are retrievable from Qdrant using the SAME resolution the retriever uses."""
+import json
 import sys
 import os
 
@@ -24,6 +25,10 @@ TextEmbedding.add_custom_model(
 )
 
 COLL = "bd_laws_e5_small"
+MANIFEST_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "data", "laws", "manifest_2026.json",
+)
 
 PROBES = [
     ("copyright act", "কপিরাইট আইন, ২০২৩", 128),
@@ -39,7 +44,52 @@ SEMANTIC = [
     ("termination of employment by employer notice period", "বাংলাদেশ শ্রম আইন, ২০০৬", "26"),
     ("data breach notification obligation service provider", "সাইবার সুরক্ষা আইন, ২০২৬", None),
     ("consent required for processing personal data rights", "ব্যক্তিগত উপাত্ত সুরক্ষা আইন, ২০২৬", None),
+    # 2026 gazette batch (scripts/update_laws_batch.py)
+    ("fast track resolution of commercial disputes commercial court", "বাণিজ্যিক আদালত আইন, ২০২৬", None),
+    ("immunity from liability for participants of the july uprising", "জুলাই গণঅভ্যুত্থান (সুরক্ষা ও দায় নির্ধারণ) আইন, ২০২৬", None),
+    ("prohibition and prevention of gambling", "জুয়া প্রতিরোধ আইন, ২০২৬", None),
+    ("national sexual harassment prevention committee workplace", "বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬", "83"),
+    ("new occupational diseases computer vision syndrome list", "বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬", "91"),
+    ("bank resolution licensed bank resolution corporation", "ব্যাংক রেজল্যুশন আইন, ২০২৬", None),
 ]
+
+
+def check_manifest_acts(client):
+    """Coverage check for every act listed in the ingest manifest:
+    the name must resolve through the alias catalog AND have points under
+    exactly that canonical metadata.act_norm (the retriever's filter key)."""
+    if not os.path.exists(MANIFEST_PATH):
+        print("\n--- 3) manifest coverage: no manifest found, skipped ---")
+        return True
+    with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    print(f"\n--- 3) manifest act coverage ({len(manifest)} acts) ---")
+    ok, failures, missing_alias, zero_hits = True, [], [], []
+    for entry in manifest:
+        canonical = entry["act_name"]
+        resolved = resolve_act_robust(canonical)
+        n = 0
+        if resolved:
+            n = client.count(
+                COLL, exact=True,
+                count_filter=models.Filter(must=[
+                    models.FieldCondition(key="metadata.act_norm",
+                                          match=models.MatchValue(value=resolved))
+                ]),
+            ).count
+        if resolved != canonical:
+            failures.append((canonical, f"resolved={resolved!r}"))
+            missing_alias.append(canonical)
+        elif n <= 0:
+            failures.append((canonical, "0 points under act_norm"))
+            zero_hits.append(canonical)
+    for canonical, why in failures:
+        print(f"  [FAIL] {canonical[:78]:80} {why}")
+    good = len(manifest) - len(failures)
+    print(f"  coverage: {good}/{len(manifest)} acts resolvable + present "
+          f"(unresolved: {len(missing_alias)}, zero-points: {len(zero_hits)})")
+    return ok and not failures
 
 
 def main():
@@ -85,6 +135,8 @@ def main():
         else:
             ok = False
             print(f"  [FAIL] {query[:48]:50} -> no hits under {resolved}")
+
+    ok = check_manifest_acts(client) and ok
 
     print("\nVERDICT:", "ALL GOOD" if ok else "ISSUES FOUND")
 

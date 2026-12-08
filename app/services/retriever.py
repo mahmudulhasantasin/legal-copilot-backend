@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import inspect
+from collections import defaultdict
 from typing import Any, Dict, List, Optional
 from qdrant_client import models
 from app.config import settings
@@ -10,7 +11,12 @@ from app.services.legal_normalizer import (
     normalize_section, 
     normalize_act, 
     resolve_act_robust, 
-    get_section_variants
+    get_section_variants,
+    detect_acts_in_query,
+    latest_amendments_for,
+    extract_year,
+    extract_years,
+    parse_published_date,
 )
 
 logger = logging.getLogger(__name__)
@@ -20,6 +26,12 @@ UNFILTERED_FALLBACK_SCORE = 0.42
 PATH_A_SCORE = 2.0
 INFERRED_SCORE = 1.0
 MIN_FILTERED_HITS = 2
+
+# Small tie-breaking bonus so that, all else being equal, a newer enactment
+# (e.g. a 2026 amendment) ranks above an older statute with the same relevance.
+RECENCY_BONUS_PER_YEAR = 0.004
+RECENCY_BONUS_CAP = 0.2
+RECENCY_BASELINE_YEAR = 1990
 
 
 def _extract_nested_fields(payload: Dict[str, Any]) -> tuple:
@@ -180,17 +192,20 @@ class ProductionHybridRetriever:
         explicit_norm = {normalize_section(s) for s in explicit}
         inferred = [s for s in (analysis.inferred_sections or []) if normalize_section(s) not in explicit_norm]
 
-        acts_to_search = getattr(analysis, "detected_acts", [])
-        if not acts_to_search:
-            acts_to_search = [None]
+        acts_to_search, auto_expanded = self._select_acts_with_amendments(query, analysis)
 
         merged: Dict[str, Dict[str, Any]] = {}
         
         for act in acts_to_search:
-            path_a = (
-                self._targeted_lookup(act, explicit, score=PATH_A_SCORE)
-                + self._targeted_lookup(act, inferred, score=INFERRED_SCORE)
-            )
+            # Skip Path A section-number lookup on auto-expanded amendment acts,
+            # because section numbers in an amending act differ from the parent act.
+            if act in auto_expanded:
+                path_a = []
+            else:
+                path_a = (
+                    self._targeted_lookup(act, explicit, score=PATH_A_SCORE)
+                    + self._targeted_lookup(act, inferred, score=INFERRED_SCORE)
+                )
             path_b = self._dense_semantic_search(analysis.optimized_query, act, limit=top_k + 2)
 
             for source, results in (("A", path_a), ("B", path_b)):
@@ -212,12 +227,99 @@ class ProductionHybridRetriever:
                             "title": title,
                             "text": text,
                             "content": text,
-                            "metadata": payload,
+                            "metadata": payload.get("metadata") or payload,
+                            "payload": payload,
                             "score": score,
                             "paths": [source],
                         }
 
-        return sorted(merged.values(), key=lambda x: x["score"], reverse=True)[:top_k]
+        # Recency boost: keep only the latest published_date per Act+Section
+        deduped = self._dedup_by_latest_date(list(merged.values()))
+        return sorted(
+            deduped,
+            key=lambda x: (x["score"] + self._recency_bonus(x), x["score"]),
+            reverse=True,
+        )[:top_k]
+
+    # ---------------- Act selection ----------------
+    @staticmethod
+    def _select_acts_with_amendments(query: str, analysis) -> tuple:
+        """
+        Decide which acts to query, tracking which ones were auto-expanded
+        amendment enactments (where parent-act section numbers should not be
+        looked up via Path A).
+        """
+        explicit_acts = detect_acts_in_query(query)
+        if explicit_acts:
+            query_years = extract_years(query)
+            expanded_explicit: List[Optional[str]] = []
+            auto_expanded = set()
+            for act in explicit_acts:
+                if act not in expanded_explicit:
+                    expanded_explicit.append(act)
+                act_year = extract_year(act) or 0
+                if not query_years or any(y > act_year for y in query_years):
+                    for amend in latest_amendments_for(act):
+                        if amend not in expanded_explicit:
+                            expanded_explicit.append(amend)
+                            auto_expanded.add(amend)
+            logger.info(f"[retrieve] explicit acts detected in query: {expanded_explicit}")
+            return expanded_explicit, auto_expanded
+
+        analyzer_acts = [a for a in (getattr(analysis, "detected_acts", []) or []) if a]
+        if not analyzer_acts:
+            return [None], set()
+
+        expanded: List[Optional[str]] = []
+        auto_expanded = set()
+        for act in analyzer_acts:
+            if act not in expanded:
+                expanded.append(act)
+            canonical = resolve_act_robust(act) or act
+            for amend in latest_amendments_for(canonical):
+                if amend not in expanded:
+                    expanded.append(amend)
+                    auto_expanded.add(amend)
+        return expanded, auto_expanded
+
+    @staticmethod
+    def _select_acts_to_search(query: str, analysis) -> List[Optional[str]]:
+        acts, _ = ProductionHybridRetriever._select_acts_with_amendments(query, analysis)
+        return acts
+
+    # ---------------- Recency Boost ----------------
+    @staticmethod
+    def _recency_bonus(entry: Dict[str, Any]) -> float:
+        meta = entry.get("metadata") or {}
+        year = parse_published_date(str(meta.get("published_date", "")))[0]
+        if not year:
+            year = extract_year(meta.get("act", "")) or extract_year(entry.get("act", "")) or 0
+        if not year:
+            return 0.0
+        bonus = (year - RECENCY_BASELINE_YEAR) * RECENCY_BONUS_PER_YEAR
+        return max(0.0, min(RECENCY_BONUS_CAP, bonus))
+
+    @staticmethod
+    def _dedup_by_latest_date(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """If multiple versions of the same Act+Section exist, keep only the one
+        with the latest published_date."""
+        by_key: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for entry in entries:
+            by_key[entry["id"]].append(entry)
+
+        deduped = []
+        for key, group in by_key.items():
+            if len(group) == 1:
+                deduped.append(group[0])
+            else:
+                latest = max(
+                    group,
+                    key=lambda e: parse_published_date(
+                        str((e.get("metadata") or {}).get("published_date", ""))
+                    ),
+                )
+                deduped.append(latest)
+        return deduped
 
     async def aretrieve(self, query: str, history: list = None, llm_instance=None, top_k: int = 8):
         return await asyncio.to_thread(self.retrieve, query, history, llm_instance, top_k)

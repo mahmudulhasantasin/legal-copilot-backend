@@ -82,7 +82,13 @@ def main():
             print(f"  skip section {section_id}: no txt-details")
             continue
         title, text = parsed
-        sec_no_match = re.match(r"^([০-৯0-9]+)\s*।", text)
+        sec_no_match = re.match(
+            r"^\s*(?:\d+\s*\[+\s*)*([০-৯0-9]+(?:[ক-হ]+|[A-Za-z]+)?)\s*[।৷.]",
+            text,
+        ) or re.match(
+            r"^\s*(?:\d+\s*\[+\s*)*([০-৯0-9]+(?:[ক-হ]+|[A-Za-z]+)?)\s*[।৷.]",
+            title,
+        )
         sec_no = sec_no_match.group(1) if sec_no_match else str(section_id)
         docs.append({
             "id": f"{args.slug}_section_{sec_no}",
