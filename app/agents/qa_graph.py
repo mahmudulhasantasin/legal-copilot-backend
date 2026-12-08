@@ -362,8 +362,8 @@ async def retrieve_node(state: QAState) -> dict:
     # 1. Primary Statutory Retrieval (Qdrant)
     try:
         llm = get_llm()
-        # Bound top_k=5 to optimize context budget
-        results = await hybrid_retriever.aretrieve(query, history=history_messages, llm_instance=llm, top_k=5)
+        # Bound top_k=7 to optimize context budget while preserving related statutory provisions (e.g., § 425-427, 441, 447-448)
+        results = await hybrid_retriever.aretrieve(query, history=history_messages, llm_instance=llm, top_k=7)
         for r in results:
             content_text = r.get("text") or r.get("content", "")
             if content_text and content_text.strip():
@@ -585,23 +585,46 @@ async def generate_answer_node(state: QAState) -> dict:
             "- Provide a clear, authoritative, and helpful orientation."
         )
 
-    detected_lang = (state.get("language") or "").strip().lower()
-    banglish_hint = (
-        "Language Note: The client query uses Banglish / mixed Bangla-English. "
-        "Interpret the Bengali phonetics accurately and respond in polished Bengali script (বাংলা).\n\n"
-        if detected_lang == "banglish"
-        else ""
+    detected_lang = (state.get("language") or "").strip().lower() or detect_language(query)
+    q_low = (query or "").lower()
+    explicit_bn = any(
+        tok in q_low
+        for tok in ("in bangla", "in bengali", "reply in bangla", "বাংলায়", "বাংলায়", "banglay")
     )
+    explicit_en = any(
+        tok in q_low
+        for tok in ("in english", "reply in english", "ইংরেজিতে", "english e")
+    )
+    use_bengali = explicit_bn or (not explicit_en and should_reply_in_bengali(detected_lang))
+
+    if not use_bengali:
+        language_directive = (
+            "LANGUAGE LOCK (MANDATORY — ENGLISH): The client wrote strictly in English.\n"
+            "- Write `detailed_answer`, `suggested_next_steps`, `suggested_follow_ups`, and citation `relevance` 100% in clear, natural English.\n"
+            "- Do NOT reply in Bengali or use Bengali section-header wrappers.\n"
+            "- Format statutory references in English (e.g., **The Penal Code, 1860, Sections 425–427 and 447**).\n\n"
+        )
+    elif detected_lang == "banglish":
+        language_directive = (
+            "LANGUAGE LOCK (MANDATORY — BENGALI): The client query uses Banglish / mixed Bangla-English. "
+            "Interpret the Bengali phonetics accurately and respond in polished Bengali script (বাংলা) "
+            "(for `detailed_answer`, `suggested_next_steps`, and `suggested_follow_ups`), keeping English Act/Section names clear.\n\n"
+        )
+    else:
+        language_directive = (
+            "LANGUAGE LOCK (MANDATORY — BENGALI): Respond in polished, clear Bengali script (বাংলা) "
+            "for `detailed_answer`, `suggested_next_steps`, and `suggested_follow_ups`, keeping official Act/Section names accurate.\n\n"
+        )
 
     user_prompt = (
         f"{context_text}\n\n"
         f"================================\n"
         f"{role_guidance}\n\n"
         f"{conversation_guidance}\n\n"
-        f"{banglish_hint}"
+        f"{language_directive}"
         f"================================\n"
         f"Client Legal Query:\n{query}\n\n"
-        f"Instructions: Provide an adaptive, well-structured, dynamic, and accurate response based strictly on the verified context above. Return strictly a JSON object matching the required schema."
+        f"Instructions: Provide an adaptive, practical, Action-First-for-incidents response based strictly on the verified context above. Return strictly a JSON object matching the required schema."
     )
 
     # Retry budget: appended as a follow-up message when the first response's JSON is

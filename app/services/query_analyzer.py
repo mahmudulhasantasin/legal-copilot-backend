@@ -73,7 +73,7 @@ CRITICAL RULES FOR ACT EXTRACTION:
 3. Do NOT rely on a predefined list of keywords. Use your own legal reasoning to identify which Acts apply to the user's situation.
 4. Only include `detected_acts` if the query clearly relates to specific Laws/Acts. If unsure, leave it empty `[]`.
 5. If the user specifies a section or article number (e.g., "২৭ নং অনুচ্ছেদ", "Section 138"), add it to `explicit_sections`.
-6. Only add `inferred_sections` when you are highly confident (e.g., "চেক ডিজঅনার" -> infer "138", "সমতার অধিকার" -> infer "27", "28").
+6. Only add `inferred_sections` when you are highly confident (e.g., "চেক ডিজঅনার" -> infer "138", "সমতার অধিকার" -> infer "27", "28", land attack/trespass/tree or crop damage -> infer ["425", "426", "427", "441", "447", "448"]).
 7. In `optimized_query`, write a rich semantic search string containing both English and Bengali legal terms to maximize vector search recall. Include the exact words the user used.
 8. CRIMINAL DEFENSE & ACCUSED DUE PROCESS SCENARIOS: If the user states they committed a crime, killed someone, caused death/injury, or asks what to do now after an incident (e.g., "আমি একজনকে মেরে ফেলেছি", "ami ekjon ke mere feleci", "ami ekon ki korbo?"):
    - Add ["Penal Code", "Code of Criminal Procedure", "Constitution"] to `detected_acts`.
@@ -105,7 +105,7 @@ def _fallback(user_query: str, explicit: List[str]) -> AnalyzedQuery:
         detected_acts.append("Contract Act")
     if any(k in q_lower for k in ("labour", "labor", "শ্রম", "chakri", "চাকরি", "বেতন", "beton", "শ্রমিক", "ছাঁটাই", "terminate", "notice")):
         detected_acts.append("Labour Act")
-    if any(k in q_lower for k in ("penal", "crime", "শাস্তি", "খুন", "চুরি", "প্রতারণা", "protarona", "হুমকি", "মারামারি", "mere", "fel", "khun", "churi", "হত্যা", "হত্যাকাণ্ড")):
+    if any(k in q_lower for k in ("penal", "crime", "শাস্তি", "খুন", "চুরি", "প্রতারণা", "protarona", "হুমকি", "মারামারি", "mere", "fel", "khun", "churi", "হত্যা", "হত্যাকাণ্ড", "vandal", "trespass", "attack", "damage", "mischief", "ভাঙচুর", "হামলা", "গাছ", "ফসল")):
         detected_acts.append("Penal Code")
     if any(k in q_lower for k in ("bail", "arrest", "জামিন", "jamin", "গ্রেপ্তার", "মামলা", "mamla", "থানা", "thana", "জিডি", "gd", "এজাহার", "fir")):
         detected_acts.append("Code of Criminal Procedure")
