@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -552,17 +552,16 @@ async def lookup_statute_section(
 # ENDPOINT: QUERY (Main Chat)
 # ──────────────────────────────────────────────────────────
 
-@router.post("/query", response_model=ChatResponse)
-async def process_chat_query(
+async def _prepare_chat_turn(
     payload: QueryRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    # 1. Validate Session
+    current_user: User,
+    db: AsyncSession,
+) -> Dict[str, Any]:
+    """Validate session/quota, deduct credits, and build initial LangGraph state."""
     session = await db.scalar(
         select(ChatSession).where(
             ChatSession.id == payload.session_id,
-            ChatSession.user_id == current_user.id
+            ChatSession.user_id == current_user.id,
         )
     )
     if not session or session.is_closed:
@@ -571,45 +570,46 @@ async def process_chat_query(
     if session.is_full and not is_unlimited_demo_user(current_user):
         raise HTTPException(
             status_code=403,
-            detail=f"Session limit reached ({session.session_limit} messages). Please start a new session."
+            detail=f"Session limit reached ({session.session_limit} messages). Please start a new session.",
         )
 
-    # 1.1 Check Monthly Chat Cap
     monthly_cap = get_monthly_chat_cap(current_user)
     if monthly_cap is not None:
         now = datetime.now(timezone.utc)
         first_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        monthly_queries = (await db.execute(
-            select(func.count(ChatMessage.id))
-            .join(ChatSession, ChatMessage.session_id == ChatSession.id)
-            .where(
-                ChatSession.user_id == current_user.id,
-                ChatMessage.role == "user",
-                ChatMessage.created_at >= first_of_month,
+        monthly_queries = (
+            await db.execute(
+                select(func.count(ChatMessage.id))
+                .join(ChatSession, ChatMessage.session_id == ChatSession.id)
+                .where(
+                    ChatSession.user_id == current_user.id,
+                    ChatMessage.role == "user",
+                    ChatMessage.created_at >= first_of_month,
+                )
             )
-        )).scalar_one()
+        ).scalar_one()
 
         if monthly_queries >= monthly_cap:
             raise HTTPException(
                 status_code=403,
-                detail=f"Monthly chat limit reached ({monthly_cap} queries). Your quota will reset on the 1st of next month."
+                detail=f"Monthly chat limit reached ({monthly_cap} queries). Your quota will reset on the 1st of next month.",
             )
 
-    # 2. Context-specific validation
     contract_context = ""
     if session.session_mode == ChatMode.CONTRACT_REVIEW.value:
         memo = await db.scalar(
             select(ContractMemo).where(
                 ContractMemo.contract_id == session.scoped_contract_id,
                 ContractMemo.lawyer_id == current_user.lawyer_profile.id,
-                ContractMemo.hitl_status.in_([HITLStatus.ASSIGNED, HITLStatus.IN_REVIEW])
+                ContractMemo.hitl_status.in_([HITLStatus.ASSIGNED, HITLStatus.IN_REVIEW]),
             )
         )
         if not memo:
             raise HTTPException(403, "You are not assigned to review this contract.")
-    
     elif session.session_mode == ChatMode.USER_CONTRACT.value:
-        memo = await db.scalar(select(ContractMemo).where(ContractMemo.contract_id == session.scoped_contract_id))
+        memo = await db.scalar(
+            select(ContractMemo).where(ContractMemo.contract_id == session.scoped_contract_id)
+        )
         if memo:
             contract_context = f"""
 CONTRACT SUMMARY: {memo.executive_summary}
@@ -619,10 +619,8 @@ DETAILED CLAUSES ANALYSIS:
 {json.dumps(memo.clauses_analysis, ensure_ascii=False, indent=2)}
 """
 
-    # 3. Language Detection
     lang = detect_language(payload.query)
 
-    # 4. Credit Deduction
     deduction = await check_and_deduct_credits(
         user=current_user,
         db=db,
@@ -630,10 +628,9 @@ DETAILED CLAUSES ANALYSIS:
         tx_type=CreditTxType.CHAT_QUERY,
         description=f"Chat query: {payload.query[:30]}...",
         chat_mode=session.session_mode,
-        commit=False
+        commit=False,
     )
 
-    # 5. Fetch History
     history_stmt = (
         select(ChatMessage)
         .where(ChatMessage.session_id == session.id)
@@ -651,10 +648,8 @@ DETAILED CLAUSES ANALYSIS:
             formatted_chat_history.append(HumanMessage(content=msg.content))
         elif msg.role == "assistant":
             formatted_chat_history.append(AIMessage(content=msg.content))
-            # Flag whether the preceding turn requested clarification
             is_follow_up_to_clarification = getattr(msg, "needs_clarification", False)
 
-    # 6. Invoke LangGraph
     initial_state = {
         "messages": formatted_chat_history,
         "user_id": current_user.id,
@@ -669,80 +664,81 @@ DETAILED CLAUSES ANALYSIS:
         "query_type": None,
         "needs_case_law": False,
         "structured_response": None,
-        # Force answerable mode if user is answering a previous clarification
-        "force_answerable": is_follow_up_to_clarification 
+        "force_answerable": is_follow_up_to_clarification,
     }
 
-    try:
-        # ✅ METRICS: Track Latency of the entire LangGraph execution
-        async with timed_event(
-            db, "chat_query",
-            user_id=current_user.id,
-            entity_id=session.id,
-            event_data={"mode": session.session_mode, "lang": lang},
-            commit=False,  # Will be committed with messages below
-        ):
-            graph_output = await qa_graph.ainvoke(initial_state)
-    except Exception as exc:
-        logger.exception(f"Error processing query: {exc}")
-        raise HTTPException(500, "An error occurred while generating the response.")
+    return {
+        "session": session,
+        "lang": lang,
+        "deduction": deduction,
+        "initial_state": initial_state,
+    }
 
-    # 7. Format Output (Strict Verification happens here)
+
+async def _finalize_chat_turn(
+    payload: QueryRequest,
+    current_user: User,
+    db: AsyncSession,
+    session: ChatSession,
+    lang: str,
+    deduction: Dict[str, Any],
+    graph_output: Dict[str, Any],
+) -> ChatResponse:
+    """Verify citations, persist chat messages, and build ChatResponse."""
     raw_answer = graph_output.get("final_answer") or "No legal answer generated."
     retrieved_docs = graph_output.get("retrieved_docs") or []
     structured_response_json = graph_output.get("structured_response")
-    
-    # ✅ FIX: Added await
+
     structured_res = await _format_agent_output(
-        structured_response_json, 
-        raw_answer, 
-        retrieved_docs
+        structured_response_json,
+        raw_answer,
+        retrieved_docs,
     )
 
-    # ✅ METRICS: Track Citation Verification
     if structured_response_json:
         for sec in (structured_response_json.get("cited_sections") or []):
-            # A citation is "valid" if it survived _format_agent_output's filter
             was_verified = any(
                 c.act == sec.get("act") and c.section_number == sec.get("section")
                 for c in structured_res.cited_sections
             )
             await track_event(
-                db, "citation_checked",
+                db,
+                "citation_checked",
                 user_id=current_user.id,
                 entity_id=session.id,
                 success=was_verified,
                 commit=False,
             )
 
-    # 8. Save Messages & Update Session
     user_msg = ChatMessage(
-        session_id=session.id, role="user", content=payload.query,
-        credit_deducted=deduction["deducted"], language_detected=lang
+        session_id=session.id,
+        role="user",
+        content=payload.query,
+        credit_deducted=deduction["deducted"],
+        language_detected=lang,
     )
-    
+
     assistant_msg = ChatMessage(
-        session_id=session.id, 
-        role="assistant", 
+        session_id=session.id,
+        role="assistant",
         content=structured_res.detailed_answer,
         citations=[c.model_dump() for c in structured_res.cited_sections],
-        cited_cases=[c.model_dump() for c in structured_res.cited_cases],             
-        suggested_next_steps=structured_res.suggested_next_steps,                   
+        cited_cases=[c.model_dump() for c in structured_res.cited_cases],
+        suggested_next_steps=structured_res.suggested_next_steps,
         suggested_follow_ups=structured_res.suggested_follow_ups,
-        needs_clarification=structured_res.needs_clarification,                     
-        language_detected=lang
+        needs_clarification=structured_res.needs_clarification,
+        language_detected=lang,
     )
-    
+
     db.add(user_msg)
     db.add(assistant_msg)
-    
+
     session.message_count += 1
     session.last_message_at = datetime.now(timezone.utc)
     session.auto_close_at = datetime.now(timezone.utc) + timedelta(days=7)
-    
+
     await db.commit()
 
-    # 9. Generate Rolling Summary
     if should_generate_summary(current_user) and session.message_count >= 10:
         await _generate_rolling_summary(db, session)
 
@@ -752,9 +748,113 @@ DETAILED CLAUSES ANALYSIS:
         response=structured_res,
         credits_remaining=deduction.get("remaining", 0),
         credits_source=deduction.get("source", "wallet"),
-        language_detected=lang
+        language_detected=lang,
     )
 
+
+@router.post("/query", response_model=ChatResponse)
+async def process_chat_query(
+    payload: QueryRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ctx = await _prepare_chat_turn(payload, current_user, db)
+    session = ctx["session"]
+    lang = ctx["lang"]
+    deduction = ctx["deduction"]
+    initial_state = ctx["initial_state"]
+
+    try:
+        async with timed_event(
+            db,
+            "chat_query",
+            user_id=current_user.id,
+            entity_id=session.id,
+            event_data={"mode": session.session_mode, "lang": lang},
+            commit=False,
+        ):
+            graph_output = await qa_graph.ainvoke(initial_state)
+    except Exception as exc:
+        logger.exception(f"Error processing query: {exc}")
+        raise HTTPException(500, "An error occurred while generating the response.")
+
+    return await _finalize_chat_turn(
+        payload=payload,
+        current_user=current_user,
+        db=db,
+        session=session,
+        lang=lang,
+        deduction=deduction,
+        graph_output=graph_output,
+    )
+
+
+def _sse_event(event: str, data: Dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@router.post("/query-stream")
+async def process_chat_query_stream(
+    payload: QueryRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stream real-time LangGraph pipeline stage updates and final ChatResponse via SSE."""
+    ctx = await _prepare_chat_turn(payload, current_user, db)
+    session = ctx["session"]
+    lang = ctx["lang"]
+    deduction = ctx["deduction"]
+    initial_state = ctx["initial_state"]
+
+    stage_map = {
+        "classify_query": 1,
+        "retrieve": 2,
+        "generate_answer": 3,
+    }
+
+    async def event_generator():
+        yield _sse_event("stage", {"stage": 0, "node": "start"})
+        accumulated_state: Dict[str, Any] = dict(initial_state)
+
+        try:
+            async with timed_event(
+                db,
+                "chat_query_stream",
+                user_id=current_user.id,
+                entity_id=session.id,
+                event_data={"mode": session.session_mode, "lang": lang},
+                commit=False,
+            ):
+                async for update in qa_graph.astream(initial_state, stream_mode="updates"):
+                    for node_name, node_delta in update.items():
+                        if isinstance(node_delta, dict):
+                            accumulated_state.update(node_delta)
+                        if node_name in stage_map:
+                            yield _sse_event("stage", {"stage": stage_map[node_name], "node": node_name})
+
+            chat_res = await _finalize_chat_turn(
+                payload=payload,
+                current_user=current_user,
+                db=db,
+                session=session,
+                lang=lang,
+                deduction=deduction,
+                graph_output=accumulated_state,
+            )
+            yield _sse_event("done", chat_res.model_dump())
+        except Exception as exc:
+            logger.exception(f"Error streaming query: {exc}")
+            yield _sse_event("error", {"detail": "An error occurred while generating the response."})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # ──────────────────────────────────────────────────────────
