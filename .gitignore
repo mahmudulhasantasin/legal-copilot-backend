@@ -73,6 +73,7 @@ demo_emails.log
 temp_*
 scratch/
 *.pdf
+!scripts/benchmark/datasets/fixtures/**/*.pdf
 uploads/
 storage/
 

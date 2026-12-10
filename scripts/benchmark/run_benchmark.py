@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -72,6 +73,7 @@ QUICK_CASE_IDS = {
         "OCR-PDF-011",
         "OCR-PDF-012",
         "OCR-PDF-013",
+        "OCR-SCAN-004",
     },
 }
 
@@ -129,16 +131,14 @@ def build_llm_from_profile(profile_name: str, profile: Dict[str, Any]):
         )
 
     if provider == "openai_compatible":
-        base_url = profile.get("base_url") or os.getenv(profile.get("base_url_env", "COLAB_LLM_BASE_URL"), "")
-        base_url = str(base_url).strip()
-        if not base_url:
-            raise RuntimeError(
-                f"Profile '{profile_name}' missing base_url / env {profile.get('base_url_env')}"
-            )
+        from langchain_openai import ChatOpenAI
+
+        base_url = profile.get("base_url") or os.getenv(profile.get("base_url_env", "OLLAMA_BASE_URL"), "")
+        base_url = str(base_url).strip() or "http://localhost:11434/v1"
         model_name = (
             os.getenv(profile.get("model_env", ""), "").strip()
             or profile.get("model")
-            or profile.get("default_model", "gemma4:e4b")
+            or profile.get("default_model", "qwen2.5:7b")
         )
         api_key = (
             os.getenv(profile.get("api_key_env", ""), "").strip()
@@ -146,10 +146,10 @@ def build_llm_from_profile(profile_name: str, profile: Dict[str, Any]):
         )
         if profile_name == "openrouter_custom" and not api_key:
             raise RuntimeError(f"Missing env var {profile.get('api_key_env', 'OPENROUTER_API_KEY')}")
-        return lp.OpenAICompatibleChatModel(
+        return ChatOpenAI(
             base_url=base_url,
             model=model_name,
-            api_key=api_key or "local",
+            api_key=api_key or "ollama",
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout_sec,
@@ -192,30 +192,48 @@ def filter_cases(suite: str, cases: List[Dict[str, Any]], quick: bool) -> List[D
     return selected if selected else cases[:3]
 
 
-def _partial_path(profile_name: str, suite: str, quick: bool) -> pathlib.Path:
+def _compute_sig(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _partial_path(profile_name: str, suite: str, quick: bool, model_sig: str = "") -> pathlib.Path:
     mode = "quick" if quick else "full"
-    return PARTIAL_DIR / f"{profile_name}_{suite}_{mode}.json"
+    suffix = f"_{model_sig}" if model_sig else ""
+    return PARTIAL_DIR / f"{profile_name}_{suite}_{mode}{suffix}.json"
 
 
-def _load_partial(path: pathlib.Path, expected_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """Returns saved per-case results if the case list matches, else {} (stale/absent)."""
+def _load_partial(
+    path: pathlib.Path,
+    expected_ids: List[str],
+    dataset_sig: str = "",
+) -> Dict[str, Dict[str, Any]]:
+    """Returns saved per-case results only if both case IDs and dataset signature match."""
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("case_ids") == expected_ids:
+        if data.get("case_ids") == expected_ids and data.get("dataset_sig", "") == dataset_sig:
             return {r["id"]: r for r in data.get("results", []) if r.get("id")}
     except Exception:
         logger.warning(f"Could not read partial file {path}; starting fresh.")
     return {}
 
 
-def _save_partial(path: pathlib.Path, case_ids: List[str], results: List[Dict[str, Any]]) -> None:
+def _save_partial(
+    path: pathlib.Path,
+    case_ids: List[str],
+    results: List[Dict[str, Any]],
+    dataset_sig: str = "",
+) -> None:
     """Atomically writes per-case results so a killed run loses nothing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(
-        json.dumps({"case_ids": case_ids, "results": results}, ensure_ascii=False),
+        json.dumps(
+            {"case_ids": case_ids, "dataset_sig": dataset_sig, "results": results},
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     tmp.replace(path)
@@ -234,12 +252,13 @@ def _make_progress_callback(
     case_ids: List[str],
     path: pathlib.Path,
     initial_results: Optional[List[Dict[str, Any]]] = None,
+    dataset_sig: str = "",
 ):
     saved: List[Dict[str, Any]] = list(initial_results or [])
 
     def on_result(result: Dict[str, Any]) -> None:
         saved.append(result)
-        _save_partial(path, case_ids, saved)
+        _save_partial(path, case_ids, saved, dataset_sig=dataset_sig)
         logger.info(
             f"[{profile_name}/{suite}] {result.get('id')} -> {result.get('status')} "
             f"({result.get('latency_ms', 0)} ms) [{len(saved)}/{len(case_ids)}]"
@@ -249,7 +268,7 @@ def _make_progress_callback(
 
 
 def validate_datasets_offline() -> Dict[str, Any]:
-    """Verifies JSON structure, unique IDs, and presence of real PDF fixtures."""
+    """Verifies JSON structure, unique IDs, required fields, and presence of real PDF fixtures."""
     files = {
         "rag": DATASETS_DIR / "rag_cases.json",
         "contract": DATASETS_DIR / "contract_cases.json",
@@ -258,17 +277,39 @@ def validate_datasets_offline() -> Dict[str, Any]:
     }
     all_ids: List[str] = []
     counts: Dict[str, int] = {}
+    missing_fixtures: List[str] = []
+    schema_errors: List[str] = []
+    warnings: List[str] = []
+
     for suite, fpath in files.items():
         data = load_json(fpath)
         cases = data.get("cases", [])
         counts[suite] = len(cases)
-        all_ids.extend(c["id"] for c in cases)
+        for c in cases:
+            cid = c.get("id")
+            if not cid:
+                schema_errors.append(f"{suite}: missing case id")
+                continue
+            all_ids.append(cid)
+            if suite in ("rag", "hallucination") and not c.get("query"):
+                schema_errors.append(f"{cid}: missing query")
+            if suite == "rag" and c.get("expected_status") == "ANSWERABLE" and not c.get("expected_acts"):
+                warnings.append(f"{cid}: ANSWERABLE rag case has empty expected_acts")
+            if suite == "contract" and not c.get("contract_text"):
+                schema_errors.append(f"{cid}: missing contract_text")
+            if suite == "ocr":
+                rel_file = c.get("fixture_path") or c.get("file") or ""
+                if not rel_file or not (DATASETS_DIR / rel_file).exists():
+                    missing_fixtures.append(f"{cid}: {rel_file}")
 
     unique_ok = len(all_ids) == len(set(all_ids))
     return {
         "total_cases": len(all_ids),
         "unique_ids": unique_ok,
         "counts": counts,
+        "missing_fixtures": missing_fixtures,
+        "schema_errors": schema_errors,
+        "warnings": warnings,
     }
 
 
@@ -565,8 +606,8 @@ async def run_for_profile(
                         "language": c.get("language"),
                         "query": c.get("query"),
                         "expected_status": c.get("expected_status"),
-                        "status": "PASSED",
-                        "passed": True,
+                        "status": "SKIPPED_DRY_RUN",
+                        "passed": None,
                         "latency_ms": 0,
                         "mode": "dry_run",
                     }
@@ -584,8 +625,8 @@ async def run_for_profile(
                         "category": c.get("category"),
                         "query": c.get("query"),
                         "expected_status": c.get("expected_status"),
-                        "status": "PASSED",
-                        "passed": True,
+                        "status": "SKIPPED_DRY_RUN",
+                        "passed": None,
                         "latency_ms": 0,
                         "mode": "dry_run",
                     }
@@ -613,11 +654,13 @@ async def run_for_profile(
                     live_suite_specs.append(("ocr", evaluate_ocr_suite))
 
                 used_partial_paths = []
+                model_sig = _compute_sig(profile_cfg)
                 for suite_name, eval_fn in live_suite_specs:
                     cases = datasets[suite_name]
                     case_ids = [c["id"] for c in cases]
-                    ppath = _partial_path(profile_name, suite_name, quick)
-                    done = _load_partial(ppath, case_ids)
+                    dataset_sig = _compute_sig(cases)
+                    ppath = _partial_path(profile_name, suite_name, quick, model_sig=model_sig)
+                    done = _load_partial(ppath, case_ids, dataset_sig=dataset_sig)
                     if done:
                         logger.info(
                             f"[{profile_name}/{suite_name}] resuming: {len(done)}/{len(cases)} "
@@ -626,6 +669,7 @@ async def run_for_profile(
                     on_result, _saved = _make_progress_callback(
                         profile_name, suite_name, case_ids, ppath,
                         initial_results=list(done.values()),
+                        dataset_sig=dataset_sig,
                     )
                     used_partial_paths.append(ppath)
 
@@ -656,9 +700,14 @@ async def run_for_profile(
 
 async def main_async(args: argparse.Namespace) -> int:
     validation = validate_datasets_offline()
-    if not validation["unique_ids"]:
-        logger.error("Dataset validation failed: duplicate case IDs found!")
+    if not validation["unique_ids"] or validation["schema_errors"] or validation["missing_fixtures"]:
+        logger.error(
+            f"Dataset validation failed! unique_ids={validation['unique_ids']} "
+            f"schema_errors={validation['schema_errors']} missing_fixtures={validation['missing_fixtures']}"
+        )
         return 1
+    if validation.get("warnings"):
+        logger.warning(f"Dataset validation warnings: {validation['warnings']}")
     logger.info(f"Validated {validation['total_cases']} gold cases across {validation['counts']}")
 
     models_cfg = load_json(MODELS_FILE).get("profiles", {})
@@ -694,9 +743,11 @@ async def main_async(args: argparse.Namespace) -> int:
         "runs": runs,
     }
 
-    json_path = out_dir / f"benchmark_{ts}.json"
-    md_path = out_dir / "latest_summary.md"
-    details_md_path = out_dir / "latest_details.md"
+    tag_part = f"_{args.tag.strip()}" if getattr(args, "tag", None) and args.tag.strip() else ""
+    prefix = "dry_run" if args.dry_run else "benchmark"
+    json_path = out_dir / f"{prefix}{tag_part}_{ts}.json"
+    md_path = out_dir / ("dry_run_summary.md" if args.dry_run else "latest_summary.md")
+    details_md_path = out_dir / ("dry_run_details.md" if args.dry_run else "latest_details.md")
     json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     md_text = render_markdown_summary(report)
     details_md_text = render_detailed_markdown(report)
@@ -724,7 +775,8 @@ def parse_args() -> argparse.Namespace:
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--quick", action="store_true", help="Run representative subset (~16 cases)")
-    group.add_argument("--full", action="store_true", help="Run all 118 gold cases")
+    group.add_argument("--full", action="store_true", help="Run all 122 gold cases")
+    parser.add_argument("--tag", default="", help="Optional label (e.g. 'local' or 'live') added to output JSON filename")
     parser.add_argument(
         "--dry-run",
         action="store_true",

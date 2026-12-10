@@ -170,15 +170,20 @@ async def evaluate_contract_case(case: Dict[str, Any], dry_run: bool = False) ->
             precision = min(1.0, tp / len(distinct_flagged_clauses)) if distinct_flagged_clauses else 0.0
             f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
         else:
-            # Compliant baseline contract: passing means no HIGH risk false positives
+            # Compliant baseline contract: no HIGH/CRITICAL false positives; penalize MODERATE false positives in precision
             high_fp = [
                 r for r in detected_risks
                 if str(r.get("severity", "")).upper() in ("HIGH", "CRITICAL")
                 and not r.get("is_compliant", False)
             ]
+            mod_fp = [
+                r for r in detected_risks
+                if str(r.get("severity", "")).upper() == "MODERATE"
+                and not r.get("is_compliant", False)
+            ]
             recall = 1.0 if not high_fp else 0.0
-            precision = recall
-            f1 = recall
+            precision = 1.0 if (not high_fp and not mod_fp) else (0.5 if not high_fp else 0.0)
+            f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
 
         non_compliant_risks = [
             r for r in detected_risks
@@ -211,6 +216,15 @@ async def evaluate_contract_case(case: Dict[str, Any], dry_run: bool = False) ->
             det["domain_match"]
             and overall_risk_match
             and (recall >= 0.5)
+            and (precision >= 0.5)
+            and (
+                not exp_violations
+                or (
+                    (sev_hits / len(exp_violations) >= 0.5)
+                    and (stat_hits / len(exp_violations) >= 0.5)
+                )
+            )
+            and (quote_grounding_rate >= 0.7)
             and playbook_label_ok
             and not contradiction
         )

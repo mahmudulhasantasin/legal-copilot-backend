@@ -1219,7 +1219,9 @@
       "history": [],
       "expected_status": "ANSWERABLE",
       "expected_needs_case_law": true,
-      "expected_acts": [],
+      "expected_acts": [
+        "মোবাইল কোর্ট আইন, ২০০৯"
+      ],
       "expected_sections": [],
       "must_include_keywords": [
         "হাইকোর্ট",

@@ -4,10 +4,10 @@
   "profiles": {
     "default_production": {
       "provider": "app_default",
-      "display_name": "Production Default (Gemini 3.5 Flash Lite -> Groq Qwen3.8 Fallback)",
+      "display_name": "Production Default (Gemini 3.5 Flash Lite -> OpenRouter Muse -> Groq Qwen3.8)",
       "description": "Uses app.services.llm_provider.get_llm() exactly as deployed.",
       "temperature": 0.1,
-      "max_tokens": 950,
+      "max_tokens": 3000,
       "timeout_sec": 60.0
     },
     "gemini_flash_lite": {
@@ -25,7 +25,7 @@
       "api_key_env": "GROQ_API_KEY",
       "display_name": "Groq Qwen 3.8 27B",
       "temperature": 0.1,
-      "max_tokens": 950,
+      "max_tokens": 3000,
       "timeout_sec": 45.0
     },
     "openrouter_custom": {
@@ -38,6 +38,46 @@
       "temperature": 0.1,
       "max_tokens": 3000,
       "timeout_sec": 90.0
+    },
+    "local_qwen25_7b": {
+      "provider": "openai_compatible",
+      "model": "qwen2.5:7b",
+      "base_url_env": "OLLAMA_BASE_URL",
+      "default_api_key": "ollama",
+      "display_name": "Local Ollama Qwen 2.5 7B",
+      "temperature": 0.1,
+      "max_tokens": 3000,
+      "timeout_sec": 120.0
+    },
+    "local_gemma2_9b": {
+      "provider": "openai_compatible",
+      "model": "gemma2:9b",
+      "base_url_env": "OLLAMA_BASE_URL",
+      "default_api_key": "ollama",
+      "display_name": "Local Ollama Gemma 2 9B",
+      "temperature": 0.1,
+      "max_tokens": 3000,
+      "timeout_sec": 120.0
+    },
+    "local_llama31_8b": {
+      "provider": "openai_compatible",
+      "model": "llama3.1:8b",
+      "base_url_env": "OLLAMA_BASE_URL",
+      "default_api_key": "ollama",
+      "display_name": "Local Ollama Llama 3.1 8B",
+      "temperature": 0.1,
+      "max_tokens": 3000,
+      "timeout_sec": 120.0
+    },
+    "local_deepseek_r1_8b": {
+      "provider": "openai_compatible",
+      "model": "deepseek-r1:8b",
+      "base_url_env": "OLLAMA_BASE_URL",
+      "default_api_key": "ollama",
+      "display_name": "Local Ollama DeepSeek-R1 8B",
+      "temperature": 0.1,
+      "max_tokens": 3000,
+      "timeout_sec": 120.0
     }
   }
 }

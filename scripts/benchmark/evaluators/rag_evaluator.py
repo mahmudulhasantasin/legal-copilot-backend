@@ -84,7 +84,8 @@ def _compute_section_recall(expected_sections: List[str], docs: List[Dict[str, A
     matched = 0
     for sec in expected_sections:
         norm_s = _norm_section(sec)
-        if norm_s in found or re.search(rf"\b{re.escape(norm_s)}\b", norm_ans):
+        sec_ctx_re = rf"(?:section|sec\.?|ধারা|অনুচ্ছেদ|§)\s*{re.escape(norm_s)}\b|\b{re.escape(norm_s)}\s*(?:নং\s*)?(?:ধারা|অনুচ্ছেদ)"
+        if norm_s in found or re.search(sec_ctx_re, norm_ans, re.IGNORECASE):
             matched += 1
     return matched / len(expected_sections)
 
@@ -168,9 +169,15 @@ async def evaluate_rag_case(case: Dict[str, Any]) -> Dict[str, Any]:
         passed = (
             router_match
             and bengali_script_ok
+            and needs_case_law_match
             and (
                 expected_status != "ANSWERABLE"
-                or (act_metrics["act_hit_at_k"] > 0 and kw_rate >= 0.5)
+                or (
+                    act_metrics["act_hit_at_k"] > 0
+                    and kw_rate >= 0.5
+                    and (not case.get("expected_sections") or sec_recall >= 0.5)
+                    and schema_info["json_valid"]
+                )
             )
         )
 

@@ -27,7 +27,10 @@ def summarize_performance(suite_outputs: List[Dict[str, Any]]) -> Dict[str, Any]
     for suite_out in suite_outputs:
         name = suite_out.get("suite", "unknown")
         cases = suite_out.get("cases", [])
-        executed = [c for c in cases if c.get("status") != "SKIPPED_MISSING_FIXTURE"]
+        executed = [
+            c for c in cases
+            if c.get("status") not in ("SKIPPED_MISSING_FIXTURE", "SKIPPED_DRY_RUN")
+        ]
         latencies = sorted(int(c.get("latency_ms", 0)) for c in executed if c.get("latency_ms") is not None)
 
         passed = sum(1 for c in executed if c.get("passed") is True)

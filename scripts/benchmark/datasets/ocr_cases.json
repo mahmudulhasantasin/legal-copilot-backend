@@ -145,6 +145,50 @@
       "expected_min_clauses": 10,
       "max_cer_threshold": 0.03,
       "notes": "Real 8-page Nexora Corporate Contract Governance Playbook PDF (NEX-CP-001) testing PDF extraction + playbook ingestion readiness."
+    },
+    {
+      "id": "OCR-E2E-014",
+      "doc_type": "digital_pdf",
+      "language": "en",
+      "fixture_path": "fixtures/e2e_contracts/digital_agreement_2.pdf",
+      "ground_truth_text": "SOFTWARE DEVELOPMENT AGREEMENT\nAgreement No.: NTS/SDA/2026/014\nDate: 15 November 2026\nParty A (Client):\nNexaTech Solutions Ltd.\nParty B (Developer):\nABC Software Solutions",
+      "required_entities": ["NTS/SDA/2026/014", "15 November 2026", "NexaTech Solutions Ltd.", "ABC Software Solutions"],
+      "expected_min_clauses": 12,
+      "max_cer_threshold": 0.03,
+      "notes": "E2E digital English contract (NTS/SDA/2026/014) for OCR -> full contract audit verification."
+    },
+    {
+      "id": "OCR-E2E-015",
+      "doc_type": "digital_pdf",
+      "language": "en",
+      "fixture_path": "fixtures/e2e_contracts/digital_sda_2026_011.pdf",
+      "ground_truth_text": "SOFTWARE DEVELOPMENT & TECHNOLOGY SERVICE AGREEMENT\nAgreement Reference: SDA-2026-011\nDate of Execution: 12 November 2026\nCompany Name: Nexora Digital Solutions Ltd.\nCompany Name: ByteCraft Technologies Ltd.",
+      "required_entities": ["SDA-2026-011", "12 November 2026", "Nexora Digital Solutions Ltd.", "ByteCraft Technologies Ltd."],
+      "expected_min_clauses": 15,
+      "max_cer_threshold": 0.03,
+      "notes": "E2E digital English contract (SDA-2026-011) for OCR -> full contract audit verification."
+    },
+    {
+      "id": "OCR-E2E-016",
+      "doc_type": "scanned_pdf",
+      "language": "bn",
+      "fixture_path": "fixtures/e2e_contracts/scanned_agreement_for_sale_immovable_property.pdf",
+      "ground_truth_text": "জমি ক্রয়-বিক্রয় চুক্তিপত্র\n(AGREEMENT FOR SALE OF IMMOVABLE PROPERTY)\nপ্রথম পক্ষ – বিক্রেতা\nদ্বিতীয় পক্ষ – ক্রেতা\nউক্ত ১০ শতাংশ জমির মোট বিক্রয়মূল্য নির্ধারণ করা হলো ২৫,০০,০০০ (পঁচিশ লক্ষ) টাকা।",
+      "required_entities": ["১২ নভেম্বর ২০২৬", "মোঃ আব্দুল করিম", "মোঃ সাইফুল ইসলাম", "২৫,০০,০০০"],
+      "expected_min_clauses": 12,
+      "max_cer_threshold": 0.12,
+      "notes": "E2E scanned bilingual (BN+EN) land sale contract (LSA-2026-002, 0-char text layer) for OCR -> full contract audit."
+    },
+    {
+      "id": "OCR-E2E-017",
+      "doc_type": "scanned_pdf",
+      "language": "en",
+      "fixture_path": "fixtures/e2e_contracts/scanned_software_contract.pdf",
+      "ground_truth_text": "SOFTWARE DEVELOPMENT, MAINTENANCE & DATA PROCESSING AGREEMENT\nDocument ID: NEX-CON-002\nAgreement Date: 12 November 2026\nNexora Group Ltd.\nTechNova Solutions Ltd.",
+      "required_entities": ["NEX-CON-002", "12 November 2026", "Nexora Group Ltd.", "TechNova Solutions Ltd."],
+      "expected_min_clauses": 10,
+      "max_cer_threshold": 0.10,
+      "notes": "E2E scanned English contract (NEX-CON-002, 0-char text layer) for OCR -> full contract audit."
     }
   ]
 }
