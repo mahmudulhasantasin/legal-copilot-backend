@@ -597,6 +597,79 @@ async def _prepare_upload_bundle(
     }
 
 
+_AUDIT_ENGINE_VERSION = "3.0.0"
+
+
+def _compute_audit_cache_key(
+    *,
+    document_sha256: str,
+    audited_for: str,
+    language: str,
+    enterprise_id: Optional[int],
+    playbook_rules: List[Dict[str, Any]],
+    supporting_docs: List[Dict[str, str]],
+    engine_version: str = _AUDIT_ENGINE_VERSION,
+) -> str:
+    """Compute a deterministic composite cache key scoped to audit parameters."""
+    sup_sig = [
+        {
+            "filename": d.get("filename", ""),
+            "sha256": hashlib.sha256((d.get("text") or "").encode("utf-8")).hexdigest(),
+        }
+        for d in (supporting_docs or [])
+    ]
+    payload = {
+        "document_sha256": document_sha256,
+        "audited_for": audited_for,
+        "language": language,
+        "enterprise_id": enterprise_id,
+        "playbook_rules": playbook_rules or [],
+        "supporting_docs": sup_sig,
+        "engine_version": engine_version,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+async def _find_cached_audit_memo(
+    *,
+    db: AsyncSession,
+    current_user: User,
+    document_sha256: str,
+    audited_for_clean: str,
+    cache_key: str,
+) -> Optional[tuple[Contract, ContractMemo]]:
+    """
+    Look up a prior non-degraded ContractMemo matching the exact composite key
+    within the same user (or same enterprise workspace) to prevent cross-tenant leaks.
+    """
+    stmt = (
+        select(Contract, ContractMemo)
+        .join(ContractMemo, Contract.id == ContractMemo.contract_id)
+        .where(
+            Contract.document_sha256 == document_sha256,
+            Contract.deleted_at == None,
+            ContractMemo.audited_for == audited_for_clean,
+        )
+    )
+    if current_user.is_enterprise_user and current_user.enterprise_id:
+        stmt = stmt.where(Contract.enterprise_id == current_user.enterprise_id)
+    else:
+        stmt = stmt.where(
+            Contract.user_id == current_user.id,
+            Contract.enterprise_id == None,
+        )
+    stmt = stmt.order_by(Contract.created_at.desc(), Contract.id.desc()).limit(10)
+    rows = (await db.execute(stmt)).all()
+    for prev_contract, prev_memo in rows:
+        meta = prev_memo.audit_metadata or {}
+        if meta.get("llm_degraded"):
+            continue
+        if meta.get("cache_key") == cache_key:
+            return prev_contract, prev_memo
+    return None
+
+
 async def _execute_contract_audit(
     *,
     db: AsyncSession,
@@ -651,6 +724,94 @@ async def _execute_contract_audit(
 
     lang_clean = detect_document_language(raw_text, fallback=language or "en")
     audited_for_clean = (audited_for or "CLIENT").upper()
+    doc_sha256 = bundle["document_sha256"]
+    ent_scope_id = current_user.enterprise_id if current_user.is_enterprise_user else None
+    cache_key = _compute_audit_cache_key(
+        document_sha256=doc_sha256,
+        audited_for=audited_for_clean,
+        language=lang_clean,
+        enterprise_id=ent_scope_id,
+        playbook_rules=playbook_rules,
+        supporting_docs=bundle.get("supporting_docs") or [],
+    )
+
+    cached_hit = await _find_cached_audit_memo(
+        db=db,
+        current_user=current_user,
+        document_sha256=doc_sha256,
+        audited_for_clean=audited_for_clean,
+        cache_key=cache_key,
+    )
+    if cached_hit is not None:
+        _, cached_memo = cached_hit
+        await _emit("COMPLETED", 95, "Matched verified SHA-256 audit cache (0 LLM tokens used).")
+        cached_clauses = list(cached_memo.clauses_analysis or [])
+        cached_missing = list(cached_memo.missing_provisions or [])
+        counts, risk_score, risk_enum, risk_grade_str, risk_factors = _calculate_metrics(
+            cached_clauses, cached_missing, target_score=cached_memo.risk_score
+        )
+        prev_meta = dict(cached_memo.audit_metadata or {})
+        prev_meta.update({
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "cache_hit": True,
+            "cache_key": cache_key,
+            "cached_from_memo_id": cached_memo.id,
+        })
+        contract = Contract(
+            user_id=current_user.id,
+            enterprise_id=ent_scope_id,
+            title=title or bundle["filename"],
+            original_filename=bundle["filename"],
+            file_path=storage_path,
+            file_size_mb=round(len(bundle["file_bytes"]) / (1024 * 1024), 2),
+            file_mime_type=bundle["safe_content_type"],
+            document_sha256=doc_sha256,
+            is_workspace_shared=bool(current_user.is_enterprise_user and current_user.enterprise_id),
+        )
+        db.add(contract)
+        await db.flush()
+
+        memo = ContractMemo(
+            contract_id=contract.id,
+            overall_risk=risk_enum,
+            risk_score=risk_score,
+            executive_summary=cached_memo.executive_summary,
+            clauses_analysis=cached_clauses,
+            domain=cached_memo.domain,
+            domain_name=cached_memo.domain_name,
+            audited_for=audited_for_clean,
+            party_a=cached_memo.party_a,
+            party_b=cached_memo.party_b,
+            missing_provisions=cached_missing,
+            stamp_duty_advisory=cached_memo.stamp_duty_advisory,
+            deal_metadata=dict(cached_memo.deal_metadata or {}),
+            executive_decision=dict(cached_memo.executive_decision or {}),
+            risk_factors=risk_factors,
+            audit_metadata=prev_meta,
+            pii_redactions_count=int(pii_stats.get("total", 0)),
+            high_risk_count=counts["high_risk"],
+            moderate_risk_count=counts["review_needed"],
+            compliant_count=counts["compliant"],
+            hitl_status=HITLStatus.NOT_REQUESTED,
+        )
+        db.add(memo)
+        await track_event(
+            db, "audit_cache_hit",
+            user_id=current_user.id,
+            event_data={"document_sha256": doc_sha256, "cached_from_memo_id": cached_memo.id},
+            commit=False,
+        )
+        await db.commit()
+        await db.refresh(contract)
+        await db.refresh(memo)
+        _store_ephemeral_pii_map(current_user.id, contract.id, token_map)
+        return _build_memo_response(
+            contract=contract,
+            memo=memo,
+            counts=counts,
+            risk_grade_str=risk_grade_str,
+            risk_factors=risk_factors,
+        )
 
     async with timed_event(
         db, "audit_completed",
@@ -770,13 +931,15 @@ async def _execute_contract_audit(
     doc_sha256 = bundle["document_sha256"]
 
     audit_metadata = {
-        "engine_version": agent_output.get("engine_version", "3.0.0"),
+        "engine_version": agent_output.get("engine_version", _AUDIT_ENGINE_VERSION),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "total_parsed_clauses": agent_output.get("total_parsed_clauses", len(ui_clauses)),
         "verified_citations_count": agent_output.get("verified_citations_count", 0),
         "llm_degraded": bool(agent_output.get("llm_degraded", False)),
         "language": lang_clean,
         "document_sha256": doc_sha256,
+        "cache_key": cache_key,
+        "cache_hit": False,
         "source_pages": source_pages,
     }
 
