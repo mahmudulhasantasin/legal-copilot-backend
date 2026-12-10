@@ -597,7 +597,7 @@ async def _prepare_upload_bundle(
     }
 
 
-_AUDIT_ENGINE_VERSION = "3.0.0"
+_AUDIT_ENGINE_VERSION = "3.0.1"
 
 
 def _compute_audit_cache_key(

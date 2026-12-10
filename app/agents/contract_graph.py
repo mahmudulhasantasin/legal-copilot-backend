@@ -450,7 +450,15 @@ def _find_retrieved_statute_text(
         act_matches = act_kw and act_kw in doc_act
         sec_matches = not sec_set or any(re.search(rf"\b{re.escape(s)}\b", doc_sec) for s in sec_set)
         if act_matches and sec_matches:
-            return doc_text[:650]
+            max_len = 6000
+            if len(doc_text) <= max_len:
+                return doc_text
+            clipped = doc_text[:max_len]
+            last_break = max(clipped.rfind("।"), clipped.rfind("."), clipped.rfind("\n"))
+            if last_break > max_len // 2:
+                return clipped[: last_break + 1].strip()
+            last_space = clipped.rfind(" ")
+            return (clipped[:last_space].strip() if last_space > 0 else clipped.strip()) + "…"
     return ""
 
 
