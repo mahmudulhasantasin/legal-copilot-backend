@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.core.database import get_db
@@ -103,7 +104,11 @@ async def get_current_user(
     except JWTError:
         raise credentials_exception
 
-    stmt = select(User).where(User.email == email, User.is_deleted == False)
+    stmt = (
+        select(User)
+        .options(selectinload(User.lawyer_profile))
+        .where(User.email == email, User.is_deleted == False)
+    )
     user = (await db.execute(stmt)).scalar_one_or_none()
 
     if not user:
@@ -147,7 +152,11 @@ async def get_current_user_optional(
         email: str = payload.get("sub")
         if not email:
             return None
-        stmt = select(User).where(User.email == email, User.is_deleted == False)
+        stmt = (
+        select(User)
+        .options(selectinload(User.lawyer_profile))
+        .where(User.email == email, User.is_deleted == False)
+    )
         user = (await db.execute(stmt)).scalar_one_or_none()
         if not user or not user.is_active:
             return None

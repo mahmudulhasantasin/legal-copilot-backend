@@ -7,8 +7,9 @@ from typing import Optional, List
 
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, UploadFile, File # ✅ NEW
 from pydantic import BaseModel, Field
-from sqlalchemy import select, desc, func, and_
+from sqlalchemy import select, desc, func, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import attributes
 from supabase import create_client # ✅ NEW
 
 from app.config import settings # ✅ NEW
@@ -21,13 +22,14 @@ from app.models.user import (
     WithdrawalRequest, WithdrawalStatus, PayoutMethod,
 )
 from app.models.lawyer import LawyerProfile, LawyerStatus, LawyerAvailability
-from app.models.memo import ContractMemo, Contract, HITLStatus
+from app.models.memo import ContractMemo, Contract, HITLStatus, OfferStatus
 from app.models.system_config import SystemConfig
 from app.models.chat import ChatSession, ChatMode
 from app.services.email_service import (
     send_client_lawyer_assigned_email,
     send_client_verification_complete_email,
 )
+from app.services.lawyer_assignment import assign_next_offer
 from app.services.metrics import track_event
 
 logger = logging.getLogger(__name__)
@@ -61,9 +63,38 @@ class DeclineRequest(BaseModel):
 
 class SubmitReviewRequest(BaseModel):
     updated_clauses: List[dict] = Field(default_factory=list, description="Modified clauses from AI audit")
-    lawyer_notes: str = Field(default="Statutory audit and verification completed by advocate.", max_length=5000)
+    lawyer_notes: str = Field(default="", max_length=5000)
+    notes: Optional[str] = Field(default=None, max_length=5000)
+    risk_override: Optional[str] = Field(default=None, max_length=32)
     signature_url: Optional[str] = Field(default=None, max_length=500, description="Supabase path for signature image or digital seal identifier")
     signed_pdf_url: Optional[str] = Field(default=None, max_length=500, description="Supabase path for final signed PDF")
+
+
+def _normalize_submitted_clauses(clauses: List[dict]) -> List[dict]:
+    """Keep `is_compliant` and `statutory_status` aligned with lawyer-edited `risk_level`."""
+    normalized: List[dict] = []
+    for raw in clauses:
+        if not isinstance(raw, dict):
+            continue
+        item = dict(raw)
+        lvl = str(item.get("risk_level") or "MODERATE").strip().upper()
+        if lvl in ("LOW", "COMPLIANT"):
+            item["risk_level"] = "LOW"
+            item["is_compliant"] = True
+            if not item.get("statutory_status") or item.get("statutory_status") in ("COMMERCIAL_ISSUE", "STATUTORY_VIOLATION"):
+                item["statutory_status"] = "FULLY_COMPLIANT"
+        elif lvl in ("HIGH", "HIGH RISK", "CRITICAL"):
+            item["risk_level"] = "CRITICAL" if lvl == "CRITICAL" else "HIGH"
+            item["is_compliant"] = False
+            if item.get("statutory_status") == "FULLY_COMPLIANT":
+                item["statutory_status"] = "COMMERCIAL_ISSUE"
+        else:
+            item["risk_level"] = "MODERATE"
+            item["is_compliant"] = False
+            if item.get("statutory_status") == "FULLY_COMPLIANT":
+                item["statutory_status"] = "COMMERCIAL_ISSUE"
+        normalized.append(item)
+    return normalized
 
 import re
 from typing import Optional
@@ -118,14 +149,40 @@ class WithdrawRequest(BaseModel):
 @router.get("/queue")
 async def get_my_active_offers(lawyer: LawyerProfile = Depends(get_current_lawyer), db: AsyncSession = Depends(get_db)):
     now = datetime.now(timezone.utc)
-    stmt = select(ContractMemo, Contract).join(Contract, ContractMemo.contract_id == Contract.id).where(
-        ContractMemo.hitl_status == HITLStatus.OFFERED,
-        ContractMemo.hitl_current_offer_id == lawyer.id,
-        ContractMemo.hitl_offer_expires_at > now,
-    ).order_by(ContractMemo.hitl_offer_expires_at.asc())
+    stmt = (
+        select(ContractMemo, Contract)
+        .join(Contract, ContractMemo.contract_id == Contract.id)
+        .where(
+            Contract.deleted_at == None,
+            or_(
+                and_(
+                    ContractMemo.hitl_status == HITLStatus.OFFERED,
+                    ContractMemo.hitl_current_offer_id == lawyer.id,
+                    ContractMemo.hitl_offer_expires_at > now,
+                ),
+                ContractMemo.hitl_status == HITLStatus.QUEUED_FOR_LAWYER,
+            ),
+        )
+        .order_by(ContractMemo.hitl_offer_expires_at.asc())
+    )
     rows = (await db.execute(stmt)).all()
-    return [
-        {
+    results = []
+    for memo, contract in rows:
+        if memo.hitl_status == HITLStatus.QUEUED_FOR_LAWYER:
+            ranked = memo.hitl_ranked_lawyers or []
+            already_declined = any(
+                item.get("lawyer_id") == lawyer.id
+                and item.get("status") in (OfferStatus.DECLINED.value, OfferStatus.SKIPPED.value)
+                for item in ranked
+                if isinstance(item, dict)
+            )
+            if already_declined:
+                continue
+        expires_at = memo.hitl_offer_expires_at or memo.hitl_global_deadline
+        if expires_at and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        time_left = max(0, int((expires_at - now).total_seconds())) if expires_at else 0
+        results.append({
             "memo_id": memo.id,
             "contract_id": memo.contract_id,
             "contract_title": contract.title,
@@ -136,12 +193,11 @@ async def get_my_active_offers(lawyer: LawyerProfile = Depends(get_current_lawye
             "overall_risk": memo.overall_risk.value,
             "risk_score": memo.risk_score,
             "payout_bdt": float(memo.lawyer_payout_bdt),
-            "offer_expires_at": memo.hitl_offer_expires_at,
-            "time_left_seconds": int((memo.hitl_offer_expires_at - now).total_seconds()),
+            "offer_expires_at": expires_at,
+            "time_left_seconds": time_left,
             "clauses_analysis": memo.clauses_analysis,
-        }
-        for memo, contract in rows
-    ]
+        })
+    return results
 
 @router.post("/queue/{memo_id}/accept")
 async def accept_offer(
@@ -153,15 +209,23 @@ async def accept_offer(
     memo = await db.scalar(select(ContractMemo).where(ContractMemo.id == memo_id).with_for_update())
     if not memo:
         raise HTTPException(404, "Contract memo not found.")
-    if memo.hitl_current_offer_id != lawyer.id or memo.hitl_status != HITLStatus.OFFERED:
+    is_offered_to_me = (
+        memo.hitl_status == HITLStatus.OFFERED and memo.hitl_current_offer_id == lawyer.id
+    )
+    is_broadcast_queued = memo.hitl_status == HITLStatus.QUEUED_FOR_LAWYER
+    if not (is_offered_to_me or is_broadcast_queued):
         raise HTTPException(403, "This task is not currently offered to you.")
 
     now = datetime.now(timezone.utc)
-    if memo.hitl_offer_expires_at < now:
-        memo.hitl_status = HITLStatus.QUEUED_FOR_LAWYER
-        memo.hitl_current_offer_id = None
-        await db.commit()
-        raise HTTPException(400, "Offer expired. Task has been re-queued.")
+    if is_offered_to_me and memo.hitl_offer_expires_at:
+        exp = memo.hitl_offer_expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp < now:
+            memo.hitl_status = HITLStatus.QUEUED_FOR_LAWYER
+            memo.hitl_current_offer_id = None
+            await db.commit()
+            raise HTTPException(400, "Offer expired. Task has been re-queued.")
 
     sys_cfg = await db.scalar(select(SystemConfig).where(SystemConfig.id == 1))
     is_judge_mode = bool(sys_cfg and sys_cfg.instant_judge_mode)
@@ -174,11 +238,18 @@ async def accept_offer(
     if profile.active_task_count >= profile.max_concurrent_tasks:
         profile.availability = LawyerAvailability.BUSY
 
+    ranked_list = memo.hitl_ranked_lawyers or []
+    for item in ranked_list:
+        if isinstance(item, dict) and item.get("lawyer_id") == lawyer.id:
+            item["status"] = OfferStatus.ACCEPTED.value
+    attributes.flag_modified(memo, "hitl_ranked_lawyers")
+
     memo.lawyer_id = lawyer.id
     memo.hitl_status = HITLStatus.ASSIGNED
     memo.assigned_at = now
     memo.submit_deadline = now + timedelta(hours=3)
     memo.hitl_current_offer_id = None
+    memo.hitl_offer_expires_at = None
 
     # ✅ METRICS: Track HITL Acceptance
     await track_event(
@@ -208,11 +279,20 @@ async def decline_offer(memo_id: int, payload: DeclineRequest, lawyer: LawyerPro
     memo = await db.scalar(select(ContractMemo).where(ContractMemo.id == memo_id).with_for_update())
     if not memo or memo.hitl_current_offer_id != lawyer.id or memo.hitl_status != HITLStatus.OFFERED:
         raise HTTPException(403, "This task is not currently offered to you.")
+    ranked_list = memo.hitl_ranked_lawyers or []
+    for item in ranked_list:
+        if isinstance(item, dict) and item.get("lawyer_id") == lawyer.id:
+            item["status"] = OfferStatus.DECLINED.value
+    attributes.flag_modified(memo, "hitl_ranked_lawyers")
     memo.hitl_status = HITLStatus.QUEUED_FOR_LAWYER
     memo.hitl_current_offer_id = None
     memo.hitl_offer_expires_at = None
-    await db.commit()
-    return {"status": "success", "message": "Offer declined. Task has been re-queued."}
+    rotated = await assign_next_offer(db, memo)
+    return {
+        "status": "success",
+        "reassigned": rotated,
+        "message": "Offer declined. Task offered to next available lawyer." if rotated else "Offer declined. Task moved to open queue.",
+    }
 
 @router.get("/active")
 async def get_my_active_tasks(lawyer: LawyerProfile = Depends(get_current_lawyer), db: AsyncSession = Depends(get_db)):
@@ -352,15 +432,42 @@ async def submit_review(
         raise HTTPException(400, f"Cannot submit. Status is {memo.hitl_status.value}.")
 
     now = datetime.now(timezone.utc)
-    if memo.submit_deadline and now > memo.submit_deadline:
-        raise HTTPException(400, "Submission deadline has passed. Task is being re-queued.")
+    if memo.submit_deadline:
+        dl = memo.submit_deadline
+        if dl.tzinfo is None:
+            dl = dl.replace(tzinfo=timezone.utc)
+        if now > dl:
+            raise HTTPException(400, "Submission deadline has passed. Task is being re-queued.")
+
+    contract = await db.scalar(select(Contract).where(Contract.id == memo.contract_id))
+    final_clauses = (
+        _normalize_submitted_clauses(payload.updated_clauses)
+        if payload.updated_clauses
+        else (memo.clauses_analysis or [])
+    )
+    effective_notes = (
+        (payload.lawyer_notes or "").strip()
+        or (payload.notes or "").strip()
+        or "Statutory audit and verification completed by advocate."
+    )
+
+    from app.api.contract import _calculate_metrics
+    counts, risk_score, risk_enum, _, risk_factors = _calculate_metrics(
+        final_clauses, memo.missing_provisions or []
+    )
 
     memo.hitl_status = HITLStatus.COMPLETED
     memo.completed_at = now
-    memo.clauses_analysis = payload.updated_clauses  # Persist revised clauses to database
-    memo.lawyer_notes = payload.lawyer_notes
+    memo.clauses_analysis = final_clauses
+    memo.high_risk_count = counts.get("high_risk", 0)
+    memo.moderate_risk_count = counts.get("review_needed", 0)
+    memo.compliant_count = counts.get("compliant", 0)
+    memo.risk_score = risk_score
+    memo.overall_risk = risk_enum
+    memo.risk_factors = risk_factors
+    memo.lawyer_notes = effective_notes
     memo.lawyer_signature = payload.signature_url or f"digital_seal_{lawyer.id}_{now.strftime('%Y%m%d%H%M%S')}"
-    memo.signed_contract_path = payload.signed_pdf_url or (memo.contract.file_path if memo.contract else None)
+    memo.signed_contract_path = payload.signed_pdf_url or (contract.file_path if contract else None)
     memo.lawyer_verified_at = now
 
     profile = await db.scalar(select(LawyerProfile).where(LawyerProfile.id == lawyer.id).with_for_update())
@@ -390,7 +497,6 @@ async def submit_review(
     await db.commit()
 
     # ✅ Queue Client Email
-    contract = await db.scalar(select(Contract).where(Contract.id == memo.contract_id))
     if contract:
         client = await db.scalar(select(User).where(User.id == contract.user_id))
         lawyer_user = await db.scalar(select(User).where(User.id == lawyer.user_id))
@@ -408,13 +514,35 @@ async def start_contract_review_chat(memo_id: int, lawyer: LawyerProfile = Depen
     if not memo:
         raise HTTPException(404, "Task not found or not assigned to you.")
 
-    existing_count = (await db.execute(select(func.count(ChatSession.id)).where(
-        ChatSession.user_id == lawyer.user_id, ChatSession.session_mode == ChatMode.CONTRACT_REVIEW.value,
-        ChatSession.scoped_contract_id == memo.contract_id
-    ))).scalar_one() or 0
+    total_count = (await db.execute(
+        select(func.count(ChatSession.id)).where(
+            ChatSession.user_id == lawyer.user_id,
+            ChatSession.session_mode == ChatMode.CONTRACT_REVIEW.value,
+            ChatSession.scoped_contract_id == memo.contract_id,
+        )
+    )).scalar_one() or 0
 
-    if existing_count >= CONTRACT_REVIEW_LIMITS["max_sessions_per_contract"]:
-        raise HTTPException(400, f"Max {CONTRACT_REVIEW_LIMITS['max_sessions_per_contract']} chat sessions per contract reached.")
+    if total_count >= CONTRACT_REVIEW_LIMITS["max_sessions_per_contract"]:
+        latest = await db.scalar(
+            select(ChatSession).where(
+                ChatSession.user_id == lawyer.user_id,
+                ChatSession.session_mode == ChatMode.CONTRACT_REVIEW.value,
+                ChatSession.scoped_contract_id == memo.contract_id,
+                ChatSession.is_closed == False,
+            ).order_by(desc(ChatSession.updated_at))
+        )
+        if latest:
+            return {
+                "status": "success",
+                "session_id": latest.id,
+                "scoped_contract_id": latest.scoped_contract_id,
+                "reused": True,
+                "message": f"Resuming existing review chat session. Limit: {latest.session_limit} messages.",
+            }
+        raise HTTPException(
+            400,
+            f"Max {CONTRACT_REVIEW_LIMITS['max_sessions_per_contract']} chat sessions per contract reached.",
+        )
 
     session = ChatSession(
         user_id=lawyer.user_id, title=f"Contract Review: {memo.contract_id}",

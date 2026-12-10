@@ -112,7 +112,9 @@ async def generate_initial_offer(db: AsyncSession, memo: ContractMemo) -> bool:
 async def assign_next_offer(db: AsyncSession, memo: ContractMemo) -> bool:
     now = datetime.now(timezone.utc)
     ranked_list = memo.hitl_ranked_lawyers or []
-    pickable_statuses = [OfferStatus.PENDING.value, OfferStatus.EXPIRED.value, OfferStatus.DECLINED.value]
+    # Always prioritize untouched PENDING candidates first; only re-offer EXPIRED
+    # entries if no PENDING candidates remain. Never re-offer DECLINED lawyers.
+    pickable_statuses = [OfferStatus.PENDING.value, OfferStatus.EXPIRED.value]
 
     # ── Validate candidates against live lawyer state ──
     # A lawyer may have been deleted / unapproved after the list was ranked;
@@ -130,13 +132,17 @@ async def assign_next_offer(db: AsyncSession, memo: ContractMemo) -> bool:
         eligible_ids = set(rows.scalars().all())
 
     next_lawyer = None
-    for item in ranked_list:
-        if item["status"] in pickable_statuses:
+    for target_status in pickable_statuses:
+        for item in ranked_list:
+            if item["status"] != target_status:
+                continue
             if item["lawyer_id"] not in eligible_ids:
                 if item["status"] == OfferStatus.PENDING.value:
                     item["status"] = OfferStatus.SKIPPED.value
                 continue
             next_lawyer = item
+            break
+        if next_lawyer:
             break
 
     if not next_lawyer:

@@ -65,15 +65,15 @@ def get_supabase() -> Client:
 
 class ClauseAnalysisItem(BaseModel):
     finding_id: Optional[str] = None
-    clause_number: str
-    clause_title: str
+    clause_number: Optional[str] = ""
+    clause_title: Optional[str] = ""
     page_number: Optional[int] = None
     clause_type: Optional[str] = "OTHER"
     finding_category: Optional[str] = None
-    risk_level: str
+    risk_level: Optional[str] = "MODERATE"
     priority: Optional[str] = "CONSIDER"
     confidence: Optional[str] = "HIGH"
-    original_text: str
+    original_text: Optional[str] = ""
     is_quote_grounded: Optional[bool] = True
     statute_reference: Optional[str] = None
     statute_text: Optional[str] = None
@@ -86,7 +86,7 @@ class ClauseAnalysisItem(BaseModel):
     proposed_safe_redline: Optional[str] = None
     fallback_position: Optional[str] = None
     redline_mode: Optional[str] = None
-    is_compliant: bool = False
+    is_compliant: Optional[bool] = False
     statutory_status: Optional[str] = None
     is_statute_verified: Optional[bool] = False
     statute_verified_label: Optional[str] = None
@@ -471,6 +471,28 @@ def _prune_audit_jobs() -> None:
         _AUDIT_JOBS.pop(jid, None)
 
 
+def _coerce_clause_item(c: Dict[str, Any]) -> ClauseAnalysisItem:
+    return ClauseAnalysisItem(
+        **{
+            **c,
+            "clause_number": str(c.get("clause_number") or ""),
+            "clause_title": str(c.get("clause_title") or c.get("title") or "Clause"),
+            "risk_level": str(c.get("risk_level") or "MODERATE"),
+            "original_text": str(c.get("original_text") or ""),
+            "is_compliant": bool(c.get("is_compliant", False)),
+        }
+    )
+
+
+def _is_assigned_lawyer_for_memo(current_user: User, memo: Optional[ContractMemo]) -> bool:
+    if current_user.role != UserRole.LAWYER or not memo:
+        return False
+    lp = getattr(current_user, "lawyer_profile", None)
+    if not lp:
+        return False
+    return memo.lawyer_id == lp.id or memo.hitl_current_offer_id == lp.id
+
+
 def _build_memo_response(
     *,
     contract: Contract,
@@ -496,7 +518,7 @@ def _build_memo_response(
         executive_decision=memo.executive_decision or {},
         risk_factors=risk_factors,
         counts=counts,
-        clauses=[ClauseAnalysisItem(**c) for c in (memo.clauses_analysis or [])],
+        clauses=[_coerce_clause_item(c) for c in (memo.clauses_analysis or []) if isinstance(c, dict)],
         missing_provisions=memo.missing_provisions or [],
         domain=memo.domain,
         domain_name=memo.domain_name,
@@ -1298,11 +1320,7 @@ async def get_download_url(
         and contract.enterprise_id == current_user.enterprise_id
         and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
     )
-    is_assigned_lawyer = False
-    if current_user.role == UserRole.LAWYER and current_user.lawyer_profile:
-        lid = current_user.lawyer_profile.id
-        if memo and (memo.lawyer_id == lid or memo.hitl_current_offer_id == lid):
-            is_assigned_lawyer = True
+    is_assigned_lawyer = _is_assigned_lawyer_for_memo(current_user, memo)
     is_admin = current_user.role == UserRole.ADMIN
 
     if not (is_owner or is_same_enterprise or is_assigned_lawyer or is_admin):
@@ -1362,11 +1380,7 @@ async def get_contract_detail(
         and contract.enterprise_id == current_user.enterprise_id
         and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
     )
-    is_assigned_lawyer = False
-    if current_user.role == UserRole.LAWYER and current_user.lawyer_profile:
-        lid = current_user.lawyer_profile.id
-        if memo.lawyer_id == lid or memo.hitl_current_offer_id == lid:
-            is_assigned_lawyer = True
+    is_assigned_lawyer = _is_assigned_lawyer_for_memo(current_user, memo)
     is_admin = current_user.role == UserRole.ADMIN
     if not (is_owner or is_same_enterprise or is_assigned_lawyer or is_admin):
         raise HTTPException(403, "Access denied.")
@@ -1478,11 +1492,7 @@ async def download_contract_redline_docx(
         and contract.enterprise_id == current_user.enterprise_id
         and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
     )
-    is_assigned_lawyer = False
-    if current_user.role == UserRole.LAWYER and current_user.lawyer_profile:
-        lid = current_user.lawyer_profile.id
-        if memo and (memo.lawyer_id == lid or memo.hitl_current_offer_id == lid):
-            is_assigned_lawyer = True
+    is_assigned_lawyer = _is_assigned_lawyer_for_memo(current_user, memo)
     is_admin = current_user.role == UserRole.ADMIN
 
     if not (is_owner or is_same_enterprise or is_assigned_lawyer or is_admin):

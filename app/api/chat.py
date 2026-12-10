@@ -552,6 +552,32 @@ async def lookup_statute_section(
 # ENDPOINT: QUERY (Main Chat)
 # ──────────────────────────────────────────────────────────
 
+def _build_contract_context(memo: ContractMemo) -> str:
+    """Serialize contract audit memo into prompt context for contract-scoped chat."""
+    parts = [
+        f"CONTRACT SUMMARY: {memo.executive_summary or ''}",
+        f"OVERALL RISK: {memo.overall_risk.value} (Score: {memo.risk_score}/100)",
+        f"RISK COUNTS: {memo.high_risk_count} High, {memo.moderate_risk_count} Moderate, {memo.compliant_count} Compliant.",
+    ]
+    if memo.domain_name or memo.party_a or memo.party_b:
+        parts.append(
+            f"DOMAIN: {memo.domain_name or memo.domain or 'Commercial'} | "
+            f"PARTY A: {memo.party_a or 'N/A'} | PARTY B: {memo.party_b or 'N/A'}"
+        )
+    if memo.stamp_duty_advisory:
+        parts.append(f"STAMP DUTY ADVISORY: {memo.stamp_duty_advisory}")
+    if memo.missing_provisions:
+        parts.append(
+            "MISSING MANDATORY PROVISIONS:\n"
+            + json.dumps(memo.missing_provisions, ensure_ascii=False, indent=2)
+        )
+    parts.append(
+        "DETAILED CLAUSES ANALYSIS:\n"
+        + json.dumps(memo.clauses_analysis or [], ensure_ascii=False, indent=2)
+    )
+    return "\n".join(parts)
+
+
 async def _prepare_chat_turn(
     payload: QueryRequest,
     current_user: User,
@@ -597,27 +623,31 @@ async def _prepare_chat_turn(
 
     contract_context = ""
     if session.session_mode == ChatMode.CONTRACT_REVIEW.value:
+        lawyer_profile = getattr(current_user, "lawyer_profile", None)
+        if not lawyer_profile:
+            lawyer_profile = await db.scalar(
+                select(LawyerProfile).where(LawyerProfile.user_id == current_user.id)
+            )
+        if not lawyer_profile:
+            raise HTTPException(403, "Lawyer profile required for contract review chat.")
         memo = await db.scalar(
             select(ContractMemo).where(
                 ContractMemo.contract_id == session.scoped_contract_id,
-                ContractMemo.lawyer_id == current_user.lawyer_profile.id,
-                ContractMemo.hitl_status.in_([HITLStatus.ASSIGNED, HITLStatus.IN_REVIEW]),
+                ContractMemo.lawyer_id == lawyer_profile.id,
+                ContractMemo.hitl_status.in_(
+                    [HITLStatus.ASSIGNED, HITLStatus.IN_REVIEW, HITLStatus.COMPLETED]
+                ),
             )
         )
         if not memo:
             raise HTTPException(403, "You are not assigned to review this contract.")
+        contract_context = _build_contract_context(memo)
     elif session.session_mode == ChatMode.USER_CONTRACT.value:
         memo = await db.scalar(
             select(ContractMemo).where(ContractMemo.contract_id == session.scoped_contract_id)
         )
         if memo:
-            contract_context = f"""
-CONTRACT SUMMARY: {memo.executive_summary}
-OVERALL RISK: {memo.overall_risk.value} (Score: {memo.risk_score}/100)
-RISK COUNTS: {memo.high_risk_count} High, {memo.moderate_risk_count} Moderate, {memo.compliant_count} Compliant.
-DETAILED CLAUSES ANALYSIS:
-{json.dumps(memo.clauses_analysis, ensure_ascii=False, indent=2)}
-"""
+            contract_context = _build_contract_context(memo)
 
     lang = detect_language(payload.query)
 
