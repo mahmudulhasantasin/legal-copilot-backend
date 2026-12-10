@@ -266,5 +266,135 @@ def verify_legal_citation(statute_act: str, cited_section: str) -> Dict[str, Any
     }
 
 
+# ==========================================
+# TOOL 4: Legal Notification Email via Gmail API / SMTP
+# ==========================================
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+
+
+@mcp.tool()
+async def send_legal_email(recipient_email: str, subject: str, body: str) -> Dict[str, Any]:
+    """
+    Sends a legal notification or summary email using the configured Gmail API / SMTP backend.
+    """
+    clean_to = (recipient_email or "").strip()
+    if not _EMAIL_RE.match(clean_to):
+        return {"sent": False, "error": "Invalid recipient email address."}
+
+    clean_subject = (subject or "ContractMind Notification").strip()[:200]
+    clean_body = (body or "")[:20000]
+    from app.services.email_service import _send_email
+
+    ok = await _send_email(clean_to, clean_subject, clean_body)
+    return {"sent": bool(ok), "recipient": clean_to, "subject": clean_subject}
+
+
+# ==========================================
+# TOOL 5 & 6: Supabase PostgreSQL Read-Only MCP Tools
+# ==========================================
+_ALLOWED_MCP_TABLES = {
+    "contracts",
+    "contract_memos",
+    "lawyer_profiles",
+    "metric_events",
+    "chat_sessions",
+    "docs_config",
+}
+_FORBIDDEN_SQL_RE = re.compile(
+    r"\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|execute|call|vacuum|pragma|attach|detach)\b",
+    re.IGNORECASE,
+)
+_TABLE_REF_RE = re.compile(r"\b(?:from|join)\s+([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE)
+_CTE_NAME_RE = re.compile(r"(?:\bwith|,)\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+as\s*\(", re.IGNORECASE)
+
+
+def _validate_readonly_sql(sql: str) -> tuple[bool, str]:
+    cleaned = (sql or "").strip()
+    if not cleaned:
+        return False, "SQL query cannot be empty."
+    if "--" in cleaned or "/*" in cleaned:
+        return False, "SQL comments are not permitted."
+    if ";" in cleaned.rstrip(";"):
+        return False, "Multi-statement SQL is not permitted."
+    cleaned = cleaned.rstrip(";").strip()
+    first_word = cleaned.split(None, 1)[0].lower()
+    if first_word not in ("select", "with"):
+        return False, "Only read-only SELECT queries are permitted."
+    if _FORBIDDEN_SQL_RE.search(cleaned):
+        return False, "Write or DDL statements are not permitted."
+
+    cte_aliases = {m.group(1).lower() for m in _CTE_NAME_RE.finditer(cleaned)}
+    referenced = [m.group(1).split(".")[-1].lower() for m in _TABLE_REF_RE.finditer(cleaned)]
+    physical_refs = [t for t in referenced if t not in cte_aliases]
+    if not physical_refs:
+        return False, "Query must reference an allowed table."
+    disallowed = [t for t in physical_refs if t not in _ALLOWED_MCP_TABLES]
+    if disallowed:
+        return False, f"Access denied for table(s): {', '.join(disallowed)}."
+    return True, cleaned
+
+
+@mcp.tool()
+async def query_supabase_readonly(sql: str, limit: int = 25) -> Dict[str, Any]:
+    """
+    Executes a validated read-only SELECT query against safe Supabase PostgreSQL tables
+    (contracts, contract_memos, lawyer_profiles, metric_events, chat_sessions, docs_config).
+    """
+    ok, result_or_err = _validate_readonly_sql(sql)
+    if not ok:
+        return {"ok": False, "error": result_or_err, "rows": []}
+
+    safe_limit = max(1, min(int(limit or 25), 100))
+    from sqlalchemy import text
+    from app.core.database import AsyncSessionLocal
+
+    wrapped_sql = f"SELECT * FROM ({result_or_err}) AS _mcp_q LIMIT {safe_limit}"
+    try:
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(text(wrapped_sql))
+            rows = [dict(row._mapping) for row in res.fetchall()]
+        return {"ok": True, "row_count": len(rows), "rows": rows}
+    except Exception as exc:
+        logger.error(f"[MCP Supabase] Read-only query failed: {exc}")
+        return {"ok": False, "error": "Database query failed.", "rows": []}
+
+
+@mcp.tool()
+async def get_supabase_contract_status(contract_id: int) -> Dict[str, Any]:
+    """
+    Retrieves non-PII audit and HITL verification status for a contract from Supabase PostgreSQL.
+    """
+    from sqlalchemy import select
+    from app.core.database import AsyncSessionLocal
+    from app.models.memo import Contract, ContractMemo
+
+    try:
+        async with AsyncSessionLocal() as db:
+            row = (
+                await db.execute(
+                    select(Contract, ContractMemo)
+                    .outerjoin(ContractMemo, Contract.id == ContractMemo.contract_id)
+                    .where(Contract.id == int(contract_id), Contract.deleted_at == None)
+                )
+            ).first()
+        if not row:
+            return {"found": False, "contract_id": contract_id}
+        contract, memo = row
+        return {
+            "found": True,
+            "contract_id": contract.id,
+            "title": contract.title,
+            "memo_id": memo.id if memo else None,
+            "overall_risk": memo.overall_risk.value if memo and memo.overall_risk else None,
+            "risk_score": memo.risk_score if memo else None,
+            "hitl_status": memo.hitl_status.value if memo and memo.hitl_status else None,
+            "lawyer_verified_at": memo.lawyer_verified_at.isoformat() if memo and memo.lawyer_verified_at else None,
+            "completed_at": memo.completed_at.isoformat() if memo and memo.completed_at else None,
+        }
+    except Exception as exc:
+        logger.error(f"[MCP Supabase] Contract status lookup failed: {exc}")
+        return {"found": False, "error": "Lookup failed."}
+
+
 if __name__ == "__main__":
     mcp.run()
