@@ -123,6 +123,9 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
     gemini_m2 = _resolve_key("GEMINI_SECONDARY_MODEL") or "gemini-3-flash-preview"
     gemini_m3 = _resolve_key("GEMINI_TERTIARY_MODEL") or "gemini-3.1-flash-lite"
     groq_key = _resolve_key("GROQ_API_KEY")
+    openrouter_key = _resolve_key("OPENROUTER_API_KEY")
+    openrouter_base_url = _resolve_key("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1"
+    openrouter_model = _resolve_key("OPENROUTER_MODEL") or "meta/muse-ember-1.1:free"
     zai_key = _resolve_key("ZAI_API_KEY")
     zai_base_url = _resolve_key("ZAI_BASE_URL") or "https://open.bigmodel.cn/api/paas/v4/"
     zai_model = _resolve_key("ZAI_MODEL") or "glm-4.5-flash"
@@ -150,6 +153,9 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
         tuple(sorted(gemini_proxy_headers.items())) if gemini_proxy_headers else None,
         groq_key,
         groq_max_tokens,
+        openrouter_key,
+        openrouter_base_url,
+        openrouter_model,
         zai_key,
         zai_base_url,
         zai_model,
@@ -162,6 +168,7 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
             return cached
 
     gemini_llm = None
+    openrouter_llm = None
     zai_llm = None
     groq_llm = None
 
@@ -198,7 +205,23 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
     else:
         logger.warning("GEMINI_API_KEY is not configured in environment or settings.")
 
-    # 2. ZAI (Zhipu AI / GLM OpenAI-compatible)
+    # 2. OpenRouter (Meta Muse Ember 1.1 free fallback; needs >=4000 max_tokens for reasoning + answer)
+    if openrouter_key:
+        try:
+            openrouter_llm = ChatOpenAI(
+                model=openrouter_model,
+                api_key=openrouter_key,
+                base_url=openrouter_base_url,
+                temperature=0.1,
+                max_tokens=4096,
+                max_retries=1,
+                timeout=45.0,
+            )
+            logger.info("OpenRouter fallback LLM initialized (%s).", openrouter_model)
+        except Exception as exc:
+            logger.warning(f"Failed to initialize OpenRouter: {exc}")
+
+    # 3. ZAI (Zhipu AI / GLM OpenAI-compatible)
     if zai_key:
         try:
             zai_kwargs = {
@@ -248,27 +271,34 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
     available = {}
     if gemini_llm:
         available["gemini"] = ("Gemini", gemini_llm)
+    if openrouter_llm:
+        available["openrouter"] = ("OpenRouter(Muse)", openrouter_llm)
     if zai_llm:
         available["zai"] = ("ZAI", zai_llm)
     if groq_llm:
         available["groq"] = ("Groq", groq_llm)
 
     if not available:
-        raise ValueError("Neither GEMINI_API_KEY, ZAI_API_KEY, nor GROQ_API_KEY is configured!")
+        raise ValueError("Neither GEMINI_API_KEY, OPENROUTER_API_KEY, ZAI_API_KEY, nor GROQ_API_KEY is configured!")
 
     providers_list = []
     # Primary model selection: Gemini is default primary unless explicitly overridden by PRIMARY_LLM
-    if primary_pref == "zai" and "zai" in available:
+    if primary_pref == "openrouter" and "openrouter" in available:
+        providers_list.append(available.pop("openrouter"))
+    elif primary_pref == "zai" and "zai" in available:
         providers_list.append(available.pop("zai"))
     elif primary_pref == "groq" and "groq" in available:
         providers_list.append(available.pop("groq"))
     elif "gemini" in available:
         providers_list.append(available.pop("gemini"))
 
-    # Append remaining available fallback providers in order: Gemini -> Groq -> ZAI (ZAI is the last resort)
-    for key in ("gemini", "groq", "zai"):
+    # Append remaining available fallback providers in order: Gemini -> OpenRouter(Muse) -> Groq
+    for key in ("gemini", "openrouter", "groq"):
         if key in available:
             providers_list.append(available.pop(key))
+
+    if not providers_list and "zai" in available:
+        providers_list.append(available.pop("zai"))
 
     chain = _chain_llms(providers_list)
     with _LLM_CACHE_LOCK:

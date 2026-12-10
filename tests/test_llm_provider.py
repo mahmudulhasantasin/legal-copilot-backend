@@ -9,6 +9,13 @@ import app.services.llm_provider as lp
 from app.services.llm_provider import CustomFallbackLLM, get_llm, get_chat_llm
 
 
+@pytest.fixture(autouse=True)
+def _isolate_openrouter_env(monkeypatch):
+    monkeypatch.setattr(lp.settings, "OPENROUTER_API_KEY", "")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    lp.clear_llm_cache()
+
+
 def test_custom_fallback_llm_primary_success():
     primary = MagicMock()
     fallback = MagicMock()
@@ -83,6 +90,7 @@ def test_get_llm_with_zai_only(monkeypatch):
 
 def test_get_chat_llm_prioritizes_gemini(monkeypatch):
     monkeypatch.setattr(lp.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(lp.settings, "OPENROUTER_API_KEY", "test-or-key")
     monkeypatch.setattr(lp.settings, "GROQ_API_KEY", "test-groq-key")
     monkeypatch.setattr(lp.settings, "ZAI_API_KEY", "test-zai-key")
     monkeypatch.setattr(lp.settings, "PRIMARY_LLM", "gemini")
@@ -90,11 +98,12 @@ def test_get_chat_llm_prioritizes_gemini(monkeypatch):
     chat_llm = get_chat_llm()
     assert isinstance(chat_llm, CustomFallbackLLM)
     assert chat_llm.primary_name == "Gemini"
-    assert "ZAI" in chat_llm.fallback_name
+    assert chat_llm.fallback_name == "OpenRouter(Muse)->Groq"
 
 
 def test_get_llm_three_tier_chain(monkeypatch):
     monkeypatch.setattr(lp.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(lp.settings, "OPENROUTER_API_KEY", "test-or-key")
     monkeypatch.setattr(lp.settings, "GROQ_API_KEY", "test-groq-key")
     monkeypatch.setattr(lp.settings, "ZAI_API_KEY", "test-zai-key")
     monkeypatch.setattr(lp.settings, "PRIMARY_LLM", "")
@@ -102,7 +111,22 @@ def test_get_llm_three_tier_chain(monkeypatch):
     llm = get_llm()
     assert isinstance(llm, CustomFallbackLLM)
     assert llm.primary_name == "Gemini"
-    assert "ZAI" in llm.fallback_name
+    assert llm.fallback_name == "OpenRouter(Muse)->Groq"
+    assert "ZAI" not in llm.fallback_name
+
+
+def test_get_llm_gemini_muse_groq_chain(monkeypatch):
+    monkeypatch.setattr(lp.settings, "GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(lp.settings, "OPENROUTER_API_KEY", "test-or-key")
+    monkeypatch.setattr(lp.settings, "OPENROUTER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setattr(lp.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(lp.settings, "ZAI_API_KEY", "")
+    monkeypatch.setattr(lp.settings, "PRIMARY_LLM", "")
+
+    llm = get_llm()
+    assert isinstance(llm, CustomFallbackLLM)
+    assert llm.primary_name == "Gemini"
+    assert llm.fallback_name == "OpenRouter(Muse)->Groq"
 
 
 def test_get_llm_passes_gemini_proxy_config(monkeypatch):

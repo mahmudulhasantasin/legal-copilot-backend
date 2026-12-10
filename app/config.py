@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
     # ✅ Groq free tier enforces an OTPM (output tokens/min) cap of 1000 — max_tokens must stay below it
     GROQ_MAX_TOKENS: int = int(os.getenv("GROQ_MAX_TOKENS", "950"))
+    OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
+    OPENROUTER_BASE_URL: str = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+    OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "meta/muse-ember-1.1:free")
     ZAI_API_KEY: str = os.getenv("ZAI_API_KEY", "")
     ZAI_BASE_URL: str = os.getenv("ZAI_BASE_URL", "https://open.bigmodel.cn/api/paas/v4/")
     ZAI_MODEL: str = os.getenv("ZAI_MODEL", "glm-4.5-flash")
