@@ -225,3 +225,71 @@ def test_weighted_metrics_and_redline_docx_generation():
     assert "SOVEREIGN" not in full_docx_text
     assert "Amend Clause 3." in full_docx_text
     assert "15-day UAT applies." in full_docx_text
+
+
+async def test_maternity_section_47_to_50_correction_and_multi_section_verbatim(monkeypatch):
+    retrieved_docs = [
+        {
+            "act": "Bangladesh Labour Act, 2006",
+            "section": "Section ২৬",
+            "title": "মালিক কর্তৃক চাকুরীর অবসান",
+            "text": "২৬। (১) এই অধ্যায়ের অন্যত্র বিধৃত কোন পন্থা ছাড়াও মালিক-...",
+        },
+        {
+            "act": "Bangladesh Labour Act, 2006",
+            "section": "Section ৫০",
+            "title": "কতিপয় ক্ষেত্রে নারীর চাকুরীর অবসানে বাধা",
+            "text": "৫০। যদি কোন নারীর সন্তান প্রসবের পূর্ববর্তী ছয় মাস এবং সন্তান প্রসবের পরবর্তী ৬০ (ষাট) দিন মেয়াদের মধ্যে তাহাকে চাকুরী হইতে ডিসচার্জ, বরখাস্ত বা অপসারণ...",
+        },
+    ]
+
+    async def fake_verify(payload, _docs):
+        secs = [str(s.get("section")) for s in payload.get("cited_sections", [])]
+        valid = all(s in ("26", "50") for s in secs)
+        return {"all_valid": valid, "verified_sections": [{"valid": valid}], "verified_cases": []}
+
+    monkeypatch.setattr(cg.verifier, "verify_structured_response", fake_verify)
+
+    risks = [
+        {
+            "source_clause_number": "1",
+            "violated_law": "বাংলাদেশ শ্রম আইন, ২০০৬, ধারা ২৬ ও ৪৭",
+            "issue_headline": "গর্ভকালীন ছুটিতে চাকরি অবসান অবৈধ",
+            "explanation": "বাংলাদেশ শ্রম আইন, ২০০৬ এর ধারা ৪৭ অনুযায়ী গর্ভকালীন বা মাতৃত্বকালীন ছুটির সময়ে কোনো নারীর চাকরি অবসান করা যায় না।",
+            "finding_category": "STATUTORY_VIOLATION",
+        },
+        {
+            "source_clause_number": "2",
+            "violated_law": "Bangladesh Labour Act, 2006, Section 47",
+            "issue_headline": "Maternity benefit payment notice procedure",
+            "explanation": "Under Section 47, a pregnant woman gives notice for payment procedure of maternity benefit.",
+            "finding_category": "STATUTORY_VIOLATION",
+        },
+    ]
+
+    verified = await cg._verify_detected_statutes(risks, retrieved_docs)
+
+    # First finding: 47 -> 50 corrected in violated_law and explanation, both 26 & 50 verbatim attached
+    assert "৫০" in verified[0]["violated_law"]
+    assert "৪৭" not in verified[0]["violated_law"]
+    assert "ধারা ৫০ অনুযায়ী" in verified[0]["explanation"]
+    assert verified[0]["is_statute_verified"] is True
+    assert "২৬।" in verified[0]["statute_text"]
+    assert "৫০।" in verified[0]["statute_text"]
+
+    # Second finding: genuine payment procedure under Section 47 is NOT rewritten to 50, and fails verification because 47 wasn't verified
+    assert "47" in verified[1]["violated_law"]
+    assert verified[1]["is_statute_verified"] is False
+
+
+def test_deterministic_labour_section_50_maternity_check():
+    text = (
+        "1. TERMINATION\n"
+        "The employer may terminate a female worker during pregnancy or maternity leave due to reduced production."
+    )
+    clauses = extract_clauses_from_text(text)
+    det = run_deterministic_bd_checks(clauses, "EMPLOYMENT_SERVICE", text, "CLIENT", language="bn")
+    sec50 = [f for f in det if f.get("rule_tag") == "DET_LABOUR_SEC_50_MATERNITY_TERM"]
+    assert len(sec50) == 1
+    assert sec50[0]["violated_law"] == "Bangladesh Labour Act, 2006, Section 50"
+    assert "ধারা ৫০" in sec50[0]["explanation"]

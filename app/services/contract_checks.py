@@ -382,7 +382,86 @@ def run_deterministic_bd_checks(
                     "is_compliant": False,
                 })
 
-        # 5. Track Arbitration vs Exclusive Court Jurisdiction clauses
+        # 5. Bangladesh Labour Act, 2006, Section 50 — Maternity / pregnancy termination restriction
+        maternity_re = re.compile(
+            r"(?:maternity|pregnant|pregnancy|মাতৃত্ব(?:কালীন)?|গর্ভকালীন|অন্তঃসত্ত্বা|প্রসূতি|সন্তান\s*প্রসব)",
+            re.IGNORECASE,
+        )
+        termination_re = re.compile(
+            r"(?:terminat(?:e|ed|ion)|dismiss(?:al|ed)?|discharg(?:e|ed)|retrench(?:ment|ed)?|layoff|"
+            r"অবসান|বরখাস্ত|অপসারণ|ডিসচার্জ|চাকরিচ্যুত|ছাঁটাই)",
+            re.IGNORECASE,
+        )
+        maternity_protection_re = re.compile(
+            r"(?:shall\s+not\s+(?:terminate|dismiss|discharge)|cannot\s+be\s+terminated|"
+            r"অবসান\s+করা\s+যাবে\s+না|অবসান\s+করা\s+যাইবে\s+না|চাকুরি\s+অবসানে\s+বাধা|নিষিদ্ধ)",
+            re.IGNORECASE,
+        )
+        if (
+            (domain == "EMPLOYMENT_SERVICE" or re.search(r"(?:worker|employee|কর্মী|শ্রমিক|চাকরি)", c_norm, re.IGNORECASE))
+            and maternity_re.search(c_norm)
+            and termination_re.search(c_norm)
+            and not maternity_protection_re.search(c_norm)
+        ):
+            findings.append({
+                "rule_tag": "DET_LABOUR_SEC_50_MATERNITY_TERM",
+                "source_clause_number": cnum,
+                "clause_title": ctitle,
+                "page_number": page_num,
+                "clause_type": "TERMINATION",
+                "finding_category": "STATUTORY_VIOLATION",
+                "severity": "CRITICAL",
+                "priority": "MUST_FIX",
+                "confidence": "HIGH",
+                "statutory_status": "STATUTORILY_RESTRICTED",
+                "flagged_text": _find_sentence_snippet(ctext, maternity_re),
+                "violated_law": "Bangladesh Labour Act, 2006, Section 50",
+                "issue_headline": (
+                    "গর্ভকালীন বা মাতৃত্বকালীন সময়ে চাকরি অবসান ধারা ৫০ অনুযায়ী নিষিদ্ধ"
+                    if is_bn
+                    else "Termination during pregnancy or maternity period is restricted under Section 50"
+                ),
+                "explanation": (
+                    "বাংলাদেশ শ্রম আইন, ২০০৬-এর ধারা ৫০ অনুযায়ী কোনো নারীর সন্তান প্রসবের পূর্ববর্তী ছয় মাস এবং "
+                    "সন্তান প্রসবের পরবর্তী ৬০ (ষাট) দিন (সংশোধিত ২০২৬; পূর্বে আট সপ্তাহ) মেয়াদের মধ্যে পর্যাপ্ত কারণ ছাড়া "
+                    "বা প্রসূতি কল্যাণ সুবিধার অধিকার ক্ষুণ্ণ করার উদ্দেশ্যে চাকরি অবসান, বরখাস্ত বা ডিসচার্জ করা যায় না।"
+                    if is_bn
+                    else "Under Section 50 of the Bangladesh Labour Act, 2006, an employer is prohibited from "
+                    "discharging, dismissing, removing, or otherwise terminating a woman's employment within six months "
+                    "before delivery and 60 days (8 weeks prior to the 2026 amendment) after delivery without sufficient "
+                    "cause, or so as to deprive her of maternity benefit."
+                ),
+                "commercial_impact": (
+                    "আইন বহির্ভূত চাকরি অবসানের ফলে প্রসূতি কল্যাণ সুবিধা, বকেয়া মজুরি ও ক্ষতিপূরণ পরিশোধের দায় এবং শ্রম আদালতে মামলা ঝুঁকি তৈরি হয়।"
+                    if is_bn
+                    else "Exposes the employer to Labour Court reinstatement/compensation claims, mandatory maternity benefit "
+                    "liability, and statutory penalties."
+                ),
+                "missing_information": "",
+                "negotiation_guidance": (
+                    "গর্ভকালীন ও মাতৃত্বকালীন সুরক্ষা মেয়াদে চাকরি অবসান নিষিদ্ধ রেখে শ্রম আইন, ২০০৬-এর ধারা ৫০ অনুযায়ী শর্ত সংশোধন করুন।"
+                    if is_bn
+                    else "Expressly carve out maternity protection under Section 50 of the Bangladesh Labour Act, 2006 "
+                    "from any unilateral termination or layoff right."
+                ),
+                "redline_mode": "PROTECTIVE_AMENDMENT",
+                "recommendation": (
+                    "বাংলাদেশ শ্রম আইন, ২০০৬-এর ধারা ৫০ অনুযায়ী কোনো নারী কর্মীর সন্তান প্রসবের পূর্ববর্তী ছয় (৬) মাস এবং "
+                    "পরবর্তী ৬০ (ষাট) দিন মেয়াদের মধ্যে বা প্রসূতি কল্যাণ সুবিধার অধিকার ক্ষুণ্ণ করার উদ্দেশ্যে তাঁহার চাকরি অবসান করা যাইবে না।"
+                    if is_bn
+                    else "Pursuant to Section 50 of the Bangladesh Labour Act, 2006, the Employer shall not discharge, "
+                    "dismiss, remove, or otherwise terminate a female employee during the six (6) months preceding "
+                    "delivery and sixty (60) days following delivery without sufficient cause, nor to deprive her of maternity benefit."
+                ),
+                "fallback_position": (
+                    "ধারা ৪৬-৫০ অনুযায়ী পূর্ণ প্রসূতি কল্যাণ ছুটি ও সুবিধা নিশ্চিত করে লিখিত অব্যাহতি শর্ত যুক্ত করুন।"
+                    if is_bn
+                    else "Confirm full statutory maternity leave and benefit protection under Sections 46–50 of the Bangladesh Labour Act, 2006."
+                ),
+                "is_compliant": False,
+            })
+
+        # 6. Track Arbitration vs Exclusive Court Jurisdiction clauses
         if re.search(r"\b(?:arbitration|arbitrator|সালিস)\b", c_norm, re.IGNORECASE):
             arb_clauses.append(c)
         if re.search(r"\b(?:exclusive\s+jurisdiction|courts\s+of\s+dhaka|একচেটিয়া\s+এখতিয়ার)\b", c_norm, re.IGNORECASE):

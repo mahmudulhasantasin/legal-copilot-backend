@@ -191,7 +191,7 @@ BANGLADESH LEGAL & PRACTICE BASELINES:
 3. Impossibility & Frustration (The Contract Act, 1872 - Section 56): Force majeure should allow termination/unwind after a defined prolonged period (e.g. 30-60 days) with unearned advance refund.
 4. Restitution on Termination/Rescission (The Contract Act, 1872 - Sections 64, 65): Unearned advance payments for unperformed services must be refunded.
 5. Software & IP (Copyright Act, 2023): Custom deliverables require explicit written assignment; address pre-existing tools vs custom code reuse.
-6. Employment (Bangladesh Labour Act, 2006): Distinguish statutory "workers" (Section 2(65), where Sections 26/27 mandatory notice & severance apply) from bona fide managerial/administrative staff.
+6. Employment (Bangladesh Labour Act, 2006): Distinguish statutory "workers" (Section 2(65), where Sections 26/27 mandatory notice & severance apply) from bona fide managerial/administrative staff. For maternity protection, Section 46 governs maternity benefit entitlement, Section 47 governs ONLY the notice/procedure for payment of maternity benefit, and **Section 50** prohibits terminating/discharging/dismissing a woman during pregnancy (6 months before delivery) and post-delivery maternity period (60 days / 8 weeks) or to deprive maternity benefits — NEVER cite Section 47 for termination restrictions.
 7. Immovable Property & Leases (Transfer of Property Act, 1882 & Registration Act, 1908): Leases >1 year require registration under Section 17/49; Bainanama requires registration within 30 days under Section 17A.
 8. Arbitration & Jurisdiction (Arbitration Act, 2001): Flag unilateral venue/arbitrator control and conflicts between arbitration clauses and exclusive court jurisdiction clauses.
 

@@ -394,22 +394,35 @@ _SECTION_TOKEN_RE = re.compile(r"\b(\d{1,3}[A-Za-z]?)\b")
 
 _ACT_HINTS = [
     ("contract", "The Contract Act, 1872"),
+    ("চুক্তি আইন", "The Contract Act, 1872"),
     ("labour", "Bangladesh Labour Act, 2006"),
+    ("শ্রম আইন", "Bangladesh Labour Act, 2006"),
     ("copyright", "Copyright Act, 2023"),
+    ("কপিরাইট", "Copyright Act, 2023"),
     ("cyber", "Cyber Security Act, 2026"),
+    ("সাইবার", "Cyber Security Act, 2026"),
     ("data protection", "Personal Data Protection Act, 2026"),
     ("ict", "ICT Act, 2006"),
     ("arbitration", "Arbitration Act, 2001"),
+    ("সালিস আইন", "Arbitration Act, 2001"),
     ("transfer of property", "The Transfer of Property Act, 1882"),
+    ("সম্পত্তি হস্তান্তর", "The Transfer of Property Act, 1882"),
     ("registration", "The Registration Act, 1908"),
+    ("রেজিস্ট্রেশন আইন", "The Registration Act, 1908"),
+    ("নিবন্ধন আইন", "The Registration Act, 1908"),
     ("partnership", "The Partnership Act, 1932"),
     ("sale of goods", "The Sale of Goods Act, 1930"),
     ("specific relief", "The Specific Relief Act, 1877"),
+    ("সুনির্দিষ্ট প্রতিকার", "The Specific Relief Act, 1877"),
     ("stamp", "The Stamp Act, 1899"),
+    ("স্ট্যাম্প আইন", "The Stamp Act, 1899"),
     ("negotiable instruments", "The Negotiable Instruments Act, 1881"),
     ("premises rent", "Premises Rent Control Act, 1991"),
+    ("বাড়ি ভাড়া নিয়ন্ত্রণ", "Premises Rent Control Act, 1991"),
     ("income tax", "Income Tax Act, 2023"),
+    ("আয়কর আইন", "Income Tax Act, 2023"),
     ("vat", "VAT and Supplementary Duty Act, 2012"),
+    ("মূল্য সংযোজন কর", "VAT and Supplementary Duty Act, 2012"),
 ]
 
 
@@ -433,33 +446,93 @@ def _resolve_act_hint(law_str: str) -> str:
     return law_str.strip() or "Bangladesh Statute"
 
 
+def _normalize_labour_maternity_section_citation(risk: Dict[str, Any]) -> None:
+    """
+    Corrects the common LLM confusion between Bangladesh Labour Act, 2006
+    Section 47 (procedure for payment of maternity benefit) and Section 50
+    (restriction on termination of employment of a woman during pregnancy/maternity).
+    """
+    law_str = str(risk.get("violated_law") or "")
+    law_norm = law_str.translate(_BN_TO_EN_DIGITS).lower()
+    if not ("labour" in law_norm or "শ্রম আইন" in law_str):
+        return
+    if not re.search(r"\b47\b", law_norm):
+        return
+
+    body = " ".join([
+        str(risk.get("issue_headline") or ""),
+        str(risk.get("explanation") or ""),
+    ])
+    body_low = body.lower()
+    has_maternity = any(
+        kw in body_low
+        for kw in ("maternity", "pregnant", "pregnancy", "মাতৃত্ব", "গর্ভকালীন", "অন্তঃসত্ত্বা", "প্রসূতি", "সন্তান প্রসব")
+    )
+    has_termination = any(
+        kw in body_low
+        for kw in ("terminat", "dismiss", "discharge", "remov", "অবসান", "বরখাস্ত", "অপসারণ", "ডিসচার্জ", "চাকরিচ্যুত")
+    )
+    is_payment_procedure = any(
+        kw in body_low
+        for kw in ("payment procedure", "notice of pregnancy", "পরিশোধ সংক্রান্ত পদ্ধতি", "সুবিধা পরিশোধ")
+    )
+    if has_maternity and has_termination and not is_payment_procedure:
+        logger.warning(
+            "[contract_graph] Correcting mis-cited Bangladesh Labour Act Section 47 -> Section 50 "
+            "for maternity termination restriction."
+        )
+        for field in ("violated_law", "issue_headline", "explanation"):
+            val = risk.get(field)
+            if isinstance(val, str) and val:
+                val = re.sub(r"\b47\b", "50", val)
+                val = re.sub(r"(?<![০-৯])৪৭(?![০-৯])", "৫০", val)
+                risk[field] = val
+
+
 def _find_retrieved_statute_text(
     act_hint: str,
     sections: List[str],
     retrieved_docs: List[Dict[str, Any]],
 ) -> str:
-    """Matches retrieved Qdrant statute docs to return verbatim statutory text."""
+    """Matches retrieved Qdrant statute docs to return verbatim statutory text for all cited sections."""
     act_kw = act_hint.lower().replace("the ", "").split(",")[0].strip()
-    sec_set = {s.lower() for s in sections}
-    for doc in retrieved_docs or []:
-        doc_act = str(doc.get("act") or "").lower()
-        doc_sec = str(doc.get("section") or "").translate(_BN_TO_EN_DIGITS).lower()
-        doc_text = str(doc.get("text") or doc.get("content") or "").strip()
-        if not doc_text:
-            continue
-        act_matches = act_kw and act_kw in doc_act
-        sec_matches = not sec_set or any(re.search(rf"\b{re.escape(s)}\b", doc_sec) for s in sec_set)
-        if act_matches and sec_matches:
-            max_len = 6000
-            if len(doc_text) <= max_len:
-                return doc_text
-            clipped = doc_text[:max_len]
-            last_break = max(clipped.rfind("।"), clipped.rfind("."), clipped.rfind("\n"))
-            if last_break > max_len // 2:
-                return clipped[: last_break + 1].strip()
-            last_space = clipped.rfind(" ")
-            return (clipped[:last_space].strip() if last_space > 0 else clipped.strip()) + "…"
-    return ""
+    sec_list = [s.lower() for s in sections]
+    matched_texts: List[str] = []
+    seen_texts = set()
+
+    if sec_list:
+        for target_sec in sec_list:
+            for doc in retrieved_docs or []:
+                doc_act = str(doc.get("act") or "").lower()
+                doc_sec = str(doc.get("section") or "").translate(_BN_TO_EN_DIGITS).lower()
+                doc_text = str(doc.get("text") or doc.get("content") or "").strip()
+                if not doc_text or doc_text in seen_texts:
+                    continue
+                if act_kw and act_kw in doc_act and re.search(rf"\b{re.escape(target_sec)}\b", doc_sec):
+                    seen_texts.add(doc_text)
+                    matched_texts.append(doc_text)
+                    break
+    else:
+        for doc in retrieved_docs or []:
+            doc_act = str(doc.get("act") or "").lower()
+            doc_text = str(doc.get("text") or doc.get("content") or "").strip()
+            if doc_text and act_kw and act_kw in doc_act:
+                matched_texts.append(doc_text)
+                break
+
+    if not matched_texts:
+        return ""
+
+    combined = "\n\n".join(matched_texts)
+    max_len = 6000
+    if len(combined) <= max_len:
+        return combined
+    clipped = combined[:max_len]
+    last_break = max(clipped.rfind("।"), clipped.rfind("."), clipped.rfind("\n"))
+    if last_break > max_len // 2:
+        return clipped[: last_break + 1].strip()
+    last_space = clipped.rfind(" ")
+    return (clipped[:last_space].strip() if last_space > 0 else clipped.strip()) + "…"
 
 
 async def _verify_detected_statutes(
@@ -475,6 +548,7 @@ async def _verify_detected_statutes(
     risk_pairs: List[List[tuple]] = []
 
     for risk in detected_risks:
+        _normalize_labour_maternity_section_citation(risk)
         law_str = str(risk.get("violated_law", ""))
         law_lower = law_str.lower()
 
@@ -549,12 +623,13 @@ async def _verify_detected_statutes(
 
         act_hint = pairs[0][0]
         sections = [p[1] for p in pairs]
-        is_valid = any(verification_results.get(p, False) for p in pairs)
         statute_text = _find_retrieved_statute_text(act_hint, sections, retrieved_docs)
-        if not is_valid and statute_text:
-            st_norm = statute_text.translate(_BN_TO_EN_DIGITS)
-            if any(re.search(rf"\b{re.escape(s)}\b", st_norm, re.IGNORECASE) for s in sections):
-                is_valid = True
+        st_norm = statute_text.translate(_BN_TO_EN_DIGITS) if statute_text else ""
+        is_valid = all(
+            verification_results.get(p, False)
+            or (bool(st_norm) and bool(re.search(rf"\b{re.escape(p[1])}\b", st_norm, re.IGNORECASE)))
+            for p in pairs
+        )
         act_url = resolve_bdlaws_act_url(act_hint)
 
         risk["is_statute_verified"] = is_valid

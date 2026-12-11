@@ -162,6 +162,10 @@ async def retrieve_statutes_node(state: dict) -> dict:
         (("baina", "earnest money", "বায়না"), "Registration Act 1908 Section 17A contract for sale registration 30 days"),
         (("tds", "vds", "withholding", "vat"), "Income Tax Act 2023 tax deduction at source VAT"),
         (("worker", "labour", "শ্রমিক"), "Bangladesh Labour Act 2006 Section 2 definition of worker Section 26 termination"),
+        (
+            ("maternity", "pregnant", "pregnancy", "মাতৃত্ব", "গর্ভকালীন", "অন্তঃসত্ত্বা", "প্রসূতি", "সন্তান প্রসব"),
+            "Bangladesh Labour Act 2006 Section 50 restriction on termination of woman maternity",
+        ),
     ]
     for triggers, dq in dynamic_probes:
         if any(t in lower_text for t in triggers) and dq not in queries:
@@ -170,7 +174,7 @@ async def retrieve_statutes_node(state: dict) -> dict:
     retrieved_laws: List[Dict[str, Any]] = []
     seen_sections = set()
 
-    for q in queries[:7]:
+    for q in queries[:8]:
         try:
             results = await hybrid_retriever.aretrieve(q, top_k=2)
             for r in results:
