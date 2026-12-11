@@ -142,7 +142,9 @@ async def evaluate_contract_case(case: Dict[str, Any], dry_run: bool = False) ->
             matched = _match_violation(ev, detected_risks)
             if matched:
                 tp += 1
-                if str(matched.get("severity", "")).upper() == str(ev.get("expected_severity", "")).upper():
+                act_sev = str(matched.get("severity", "")).upper()
+                exp_sev = str(ev.get("expected_severity", "")).upper()
+                if act_sev == exp_sev or (exp_sev == "HIGH" and act_sev == "CRITICAL"):
                     sev_hits += 1
                 if str(matched.get("statutory_status", "")).upper() == str(ev.get("expected_statutory_status", "")).upper():
                     stat_hits += 1

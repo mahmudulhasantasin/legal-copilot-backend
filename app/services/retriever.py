@@ -235,11 +235,36 @@ class ProductionHybridRetriever:
 
         # Recency boost: keep only the latest published_date per Act+Section
         deduped = self._dedup_by_latest_date(list(merged.values()))
-        return sorted(
+        ranked = sorted(
             deduped,
             key=lambda x: (x["score"] + self._recency_bonus(x), x["score"]),
             reverse=True,
-        )[:top_k]
+        )
+        # Ensure auto-expanded amendment/successor acts never crowd out all
+        # sections of the primary/parent act (e.g. Labour Amendment 2026 vs Labour Act 2006).
+        primary_acts = {a for a in acts_to_search if a and a not in auto_expanded}
+        if auto_expanded and primary_acts and len(ranked) > top_k:
+            min_primary = max(2, top_k // 2)
+            primary_hits = [r for r in ranked if r.get("act") in primary_acts]
+            if primary_hits:
+                selected = []
+                selected_ids = set()
+                for r in ranked[:top_k]:
+                    selected.append(r)
+                    selected_ids.add(r["id"])
+                cur_primary = sum(1 for r in selected if r.get("act") in primary_acts)
+                if cur_primary < min(min_primary, len(primary_hits)):
+                    needed = min(min_primary, len(primary_hits)) - cur_primary
+                    extra_primary = [r for r in primary_hits if r["id"] not in selected_ids][:needed]
+                    non_primary = [r for r in selected if r.get("act") not in primary_acts]
+                    keep_primary = [r for r in selected if r.get("act") in primary_acts]
+                    combined = keep_primary + extra_primary + non_primary[: max(0, top_k - len(keep_primary) - len(extra_primary))]
+                    return sorted(
+                        combined,
+                        key=lambda x: (x["score"] + self._recency_bonus(x), x["score"]),
+                        reverse=True,
+                    )[:top_k]
+        return ranked[:top_k]
 
     # ---------------- Act selection ----------------
     @staticmethod

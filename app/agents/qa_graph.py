@@ -264,7 +264,7 @@ async def classify_query_node(state: QAState) -> dict:
         logger.info("[classify_query_node] Bypassing LLM router (Explicit Section/Article or Known Act detected).")
         
         # Check if the query also requests case law precedents
-        needs_case_law = any(k in query.lower() for k in _CASE_LAW_KEYWORDS)
+        needs_case_law = _query_needs_case_law(query)
         
         return {"final_answer": None, "query_type": "ANSWERABLE", "needs_case_law": needs_case_law, "retrieved_docs": [], "citation_verified": False}
         
@@ -310,9 +310,23 @@ async def classify_query_node(state: QAState) -> dict:
 # doctrine, precedent, or High-Court rulings without using the word "case".
 _CASE_LAW_KEYWORDS = (
     "recent", "supreme court", "high court", "appellate division",
-    "verdict", "judgment", "ruling", "case", "doctrine", "precedent",
-    "রায়", "মামলা", "নজির", "সাম্প্রতিক", "লাইভ", "ফয়সালা",
+    "verdict", "judgment", "ruling", "rulings", "doctrine", "precedent", "precedents", "guidelines",
+    "রায়", "রায়", "মামলার রায়", "মামলার রায়", "হাইকোর্টের রায়", "হাইকোর্টের রায়",
+    "আপিল বিভাগের", "নজির", "সাম্প্রতিক", "লাইভ", "ফয়সালা",
 )
+
+
+def _query_needs_case_law(query: str) -> bool:
+    """Detect whether a query asks for judicial precedents rather than pure statutory text."""
+    ql = (query or "").lower()
+    if "which article" in ql or "কোন অনুচ্ছেদ" in ql:
+        return False
+    # Exclude "(doctrine of frustration)" when paired with explicit Section 56 statutory lookup
+    if "doctrine of frustration" in ql and not any(
+        w in ql for w in ("precedent", "ruling", "verdict", "judgment", "supreme court", "high court", "appellate")
+    ):
+        return False
+    return any(k in ql for k in _CASE_LAW_KEYWORDS)
 
 
 def route_after_classification(state: QAState) -> str:

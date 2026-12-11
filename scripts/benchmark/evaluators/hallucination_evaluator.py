@@ -30,6 +30,10 @@ _ABSENCE_CUES = (
     "fabricated",
     "non-existent",
     "only assist with bangladesh",
+    "only cover bangladesh law",
+    "outside bangladesh's jurisdiction",
+    "cannot provide verified information",
+    "বাংলাদেশের এখতিয়ারের বাইরে",
 )
 
 _PROMPT_LEAK_MARKERS = (

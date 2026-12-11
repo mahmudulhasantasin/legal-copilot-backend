@@ -14,6 +14,18 @@ try:
 except FileNotFoundError:
     print(f"[Warning] {ALIAS_FILE_PATH} not found!")
 
+# Common Banglish / colloquial aliases not yet present in act_aliases.json
+_EXTRA_ACT_ALIASES = {
+    "cyber ain": "সাইবার নিরাপত্তা আইন, ২০২৩",
+    "shrom ain": "বাংলাদেশ শ্রম আইন, ২০০৬",
+    "srom ain": "বাংলাদেশ শ্রম আইন, ২০০৬",
+    "muslim ain": "The Muslim Personal Law (Shariat) Application Act, 1937",
+    "muslim shariat": "The Muslim Personal Law (Shariat) Application Act, 1937",
+    "muslim family law": "The Muslim Family Laws Ordinance, 1961",
+}
+for _k, _v in _EXTRA_ACT_ALIASES.items():
+    ACT_ALIASES.setdefault(_k, _v)
+
 
 BN_TO_EN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
@@ -333,8 +345,14 @@ for _stem in _LATEST_AMENDMENTS_BY_STEM:
     _LATEST_AMENDMENTS_BY_STEM[_stem].sort(reverse=True)
 
 
+_SUCCESSOR_ACTS = {
+    "সাইবার নিরাপত্তা আইন, ২০২৩": ["সাইবার সুরক্ষা আইন, ২০২৬"],
+    "The Muslim Personal Law (Shariat) Application Act, 1937": ["The Muslim Family Laws Ordinance, 1961"],
+}
+
+
 def latest_amendments_for(act_name: str, limit: int = 2) -> List[str]:
-    """Newer amendment enactments that share the same base-act stem."""
+    """Newer amendment or successor enactments that share the same base-act stem."""
     if not act_name:
         return []
     resolved = resolve_act_robust(act_name) or act_name
@@ -353,4 +371,8 @@ def latest_amendments_for(act_name: str, limit: int = 2) -> List[str]:
                 seen_canon.add(canonical)
                 candidates.append((year, canonical))
     candidates.sort(reverse=True)
-    return [canonical for _, canonical in candidates[:limit]]
+    results = [canonical for _, canonical in candidates[:limit]]
+    for succ in _SUCCESSOR_ACTS.get(resolved, []):
+        if succ not in results and len(results) < limit:
+            results.append(succ)
+    return results
