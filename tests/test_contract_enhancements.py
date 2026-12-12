@@ -273,4 +273,27 @@ def test_explainable_risk_factors_reconciliation_and_inference():
     assert all(f["key"] != "OTHER" for f in factors)
 
 
+def test_extract_deal_metadata_preserves_lakh_and_word_values():
+    from app.services.clause_segmenter import extract_deal_metadata, generate_stamp_duty_advisory
+
+    cases = [
+        ("Total Contract Value: Tk. 5 lakh.", "Tk. 5 lakh"),
+        ("Total Contract Value: Tk. 5 Lakhs.", "Tk. 5 Lakhs"),
+        ("Contract Value: Tk. 5 (Five) Lakh.", "Tk. 5 (Five) Lakh"),
+        ("Contract Value: Tk. 500000.", "Tk. 500000"),
+        ("The fee shall be BDT 5.5 crore.", "BDT 5.5 crore"),
+        ("Contract Price: 5 lakh taka.", "5 lakh taka"),
+        ("Contract Value: Tk. Five Lakh.", "Tk. Five Lakh"),
+        ("Total Contract Value: Five Lakh Taka.", "Five Lakh Taka"),
+        ("Total Contract Value: 5 lakh.", "5 lakh"),
+    ]
+    for text, expected in cases:
+        meta = extract_deal_metadata("CONSTRUCTION_EPC", "Construction", text, "A", "B")
+        assert meta["contract_value"] == expected, f"Failed for {text!r}: got {meta['contract_value']!r}"
+
+    advisory = generate_stamp_duty_advisory("PROPERTY_SALE_TRANSFER", "Total Contract Value: Tk. 5 lakh.", language="en")
+    assert "Tk. 5 lakh" in advisory
+
+
+
 

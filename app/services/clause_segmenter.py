@@ -1019,6 +1019,50 @@ def detect_missing_mandatory_provisions(
     return missing
 
 
+_CURRENCY_PREFIX = r"(?:(?<!\w)(?:BDT|Taka|Tk\.?|USD)|৳|\$)"
+_SCALE_WORDS = r"(?:lakhs?|lacs?|crores?|thousand|millions?|billions?|লক্ষ|লাখ|কোটি|হাজার)"
+_EN_NUM_WORDS = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)"
+)
+_BN_NUM_WORDS = (
+    r"(?:এক|দুই|তিন|চার|পাঁচ|ছয়|ছয়|সাত|আট|নয়|নয়|দশ|পনের|পনেরো|বিশ|পঁচিশ|ত্রিশ|চল্লিশ|পঞ্চাশ|ষাট|সত্তর|আশি|নব্বই|শত)"
+)
+_NUM_WORD_SEQ = rf"(?:(?:{_EN_NUM_WORDS}|{_BN_NUM_WORDS})(?:[\s-]+(?:and\s+)?(?:{_EN_NUM_WORDS}|{_BN_NUM_WORDS}))*)"
+
+_CONTRACT_VALUE_ANCHOR = (
+    r"(?:Total\s+(?:Contract\s+)?(?:Value|Price|Consideration)|Contract\s+(?:Value|Price|Consideration)|মোট\s*(?:বিক্রয়)?মূল্য)"
+)
+_ANCHORED_VALUE_PATTERN = (
+    rf"(?:{_CURRENCY_PREFIX}\s*[\d,]+(?:\.\d{{1,2}})?(?:\s*\([^)]+\))?(?:\s*{_SCALE_WORDS})?(?:\s*\([^)]+\))?"
+    rf"|{_CURRENCY_PREFIX}\s*{_NUM_WORD_SEQ}\s+{_SCALE_WORDS}"
+    rf"|[\d,]+(?:\.\d{{1,2}})?(?:\s*\([^)]+\))?(?:\s*{_SCALE_WORDS})?\s*(?:taka|bdt|tk\.?|টাকা)"
+    rf"|[\d,]+(?:\.\d{{1,2}})?(?:\s*\([^)]+\))?\s*{_SCALE_WORDS}"
+    rf"|{_NUM_WORD_SEQ}\s+{_SCALE_WORDS}(?:\s*(?:taka|bdt|tk\.?|টাকা))?"
+    rf"|[\d,]+(?:\.\d{{1,2}})?)"
+)
+_FALLBACK_VALUE_PATTERN = (
+    rf"(?:{_CURRENCY_PREFIX}\s*[\d,]+(?:\.\d{{1,2}})?(?:\s*\([^)]+\))?(?:\s*{_SCALE_WORDS})?(?:\s*\([^)]+\))?"
+    rf"|{_CURRENCY_PREFIX}\s*{_NUM_WORD_SEQ}\s+{_SCALE_WORDS}"
+    rf"|[\d,]+(?:\.\d{{1,2}})?(?:\s*\([^)]+\))?(?:\s*{_SCALE_WORDS})?\s*(?:taka|bdt|tk\.?|টাকা)"
+    rf"|[\d,]+(?:\.\d{{1,2}})?(?:\s*\([^)]+\))?\s*(?:lakhs?|lacs?|crores?|লক্ষ|লাখ|কোটি))"
+)
+
+
+def _extract_contract_value(norm_text: str) -> Optional[str]:
+    """Extracts the primary contract value, preserving scale words (lakh, crore, million) and word-form amounts."""
+    total_m = re.search(
+        rf"{_CONTRACT_VALUE_ANCHOR}[^.\n\r।]{{0,45}}?({_ANCHORED_VALUE_PATTERN})",
+        norm_text,
+        re.IGNORECASE,
+    )
+    if total_m:
+        return total_m.group(1).strip()
+
+    val_m = re.search(_FALLBACK_VALUE_PATTERN, norm_text, re.IGNORECASE)
+    return val_m.group(0).strip() if val_m else None
+
+
 def extract_deal_metadata(
     domain: str,
     domain_name: str,
@@ -1040,18 +1084,7 @@ def extract_deal_metadata(
         norm,
         re.IGNORECASE,
     )
-    total_val_m = re.search(
-        r"(?:Total\s+(?:Contract\s+)?(?:Value|Price|Consideration)|মোট\s*(?:বিক্রয়)?মূল্য)[^.\n\r।]{0,45}?"
-        r"((?:BDT|TK|Taka|Tk\.|৳|USD|\$)\s*[\d,]+(?:\.\d{1,2})?|[\d,]+\s*(?:\([^)]+\)\s*)?(?:টাকা|লক্ষ|কোটি))",
-        norm,
-        re.IGNORECASE,
-    )
-    val_m = total_val_m or re.search(
-        r"(?:BDT|TK|Taka|Tk\.|৳|USD|\$)\s*[\d,]+(?:\.\d{1,2})?(?:\s*\([^)]+\))?|[\d,]+\s*(?:টাকা|লক্ষ|কোটি)",
-        norm,
-        re.IGNORECASE,
-    )
-    contract_val = total_val_m.group(1).strip() if total_val_m else (val_m.group(0).strip() if val_m else None)
+    contract_val = _extract_contract_value(norm)
     tenure_m = re.search(
         r"(?:within\s+\d+\s+(?:calendar|business|working)?\s*days|for\s+a\s+(?:term|period)\s+of\s+\d+\s+(?:years?|months?|days?)|\d+\s*(?:years?|months?)\s+term)",
         norm,
@@ -1097,18 +1130,7 @@ def generate_stamp_duty_advisory(domain: str, contract_text: str, language: str 
     text = contract_text or ""
     lang = "bn" if str(language or "").lower().startswith("bn") else "en"
     norm = _normalize_digits(text)
-    total_m = re.search(
-        r"(?:Total\s+(?:Contract\s+)?(?:Value|Price|Consideration)|মোট\s*(?:বিক্রয়)?মূল্য)[^.\n\r।]{0,45}?"
-        r"((?:BDT|TK|Taka|Tk\.|৳)\s*[\d,]+|[\d,]+\s*(?:টাকা|লক্ষ|কোটি))",
-        norm,
-        re.IGNORECASE,
-    )
-    val_match = total_m or re.search(
-        r"(?:BDT|TK|Taka|Tk\.|৳)\s*[\d,০-৯]+|[\d,০-৯]+\s*(?:টাকা|লক্ষ|কোটি)",
-        text,
-        re.IGNORECASE,
-    )
-    contract_value = total_m.group(1).strip() if total_m else (val_match.group(0).strip() if val_match else None)
+    contract_value = _extract_contract_value(norm)
 
     if lang == "bn":
         val_bn = f" ({contract_value} মূল্যের চুক্তির ক্ষেত্রে)" if contract_value else ""
