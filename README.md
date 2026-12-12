@@ -1,4 +1,4 @@
-# ContractMind API — Sovereign Legal AI & Contract Defense Platform
+# Advotech Copilot (JusticeSphere AI) — Backend API (ContractMind)
 
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -6,7 +6,7 @@
 [![Qdrant](https://img.shields.io/badge/Qdrant-Cloud-DC382D?logo=qdrant&logoColor=white)](https://qdrant.tech/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-4169E1?logo=postgresql&logoColor=white)](https://supabase.com/)
 [![SSLCommerz](https://img.shields.io/badge/Payments-SSLCommerz_v4-0070BA)](https://sslcommerz.com/)
-[![FastMCP](https://img.shields.io/badge/MCP-FastMCP_2.0-8A2BE2)](https://modelcontextprotocol.io/)
+[![FastMCP](https://img.shields.io/badge/MCP-FastMCP-8A2BE2)](https://modelcontextprotocol.io/)
 [![License](https://img.shields.io/badge/License-Proprietary-red)](LICENSE)
 
 > **Sovereign AI Legal Intelligence, Autonomous Contract Risk Defense & Verified Human-in-the-Loop (HITL) Advocate Marketplace for Bangladesh Law.**  
@@ -25,10 +25,10 @@
   - [3. Multi-Tier Resilient LLM Waterfall Chain](#3-multi-tier-resilient-llm-waterfall-chain)
   - [4. Human-in-the-Loop (HITL) Advocate Marketplace Engine](#4-human-in-the-loop-hitl-advocate-marketplace-engine)
   - [5. FinTech Payment Gateway & Atomic Double-Entry Ledger](#5-fintech-payment-gateway--atomic-double-entry-ledger)
-  - [6. FastMCP Server Protocol (Cursor & Claude Desktop)](#6-fastmcp-20-server-protocol-cursor--claude-desktop)
+  - [6. FastMCP Server Protocol (Cursor & Claude Desktop)](#6-fastmcp-server-protocol-cursor--claude-desktop)
   - [7. Enterprise Compliance OS & Policy Playbooks](#7-enterprise-compliance-os--policy-playbooks)
 - [Full Security Audit & Production Hardening Report](#-full-security-audit--production-hardening-report)
-- [Exhaustive API Specification (30+ Endpoints)](#-exhaustive-api-specification-30-endpoints)
+- [Exhaustive API Specification (165 Operations)](#-exhaustive-api-specification-165-operations)
 - [Environment Variables Schema Reference](#-environment-variables-schema-reference)
 - [Local Setup & Development Guide](#-local-setup--development-guide)
 - [Docker & Containerized Deployment](#-docker--containerized-deployment)
@@ -45,7 +45,7 @@ In developing economies like Bangladesh, access to formal justice and contract s
 3. **Diaspora Vulnerability**: Over 4.5 million Bangladeshi expatriates across the Middle East face contract wage theft and arbitrary withholding with zero transparent access to verified Bangladesh Supreme Court advocates.
 4. **Judicial Backlogs**: With 4+ million cases pending in Bangladeshi courts, junior advocates spend 15+ hours weekly on manual legislative gazette searches, while clients lack transparent pricing and SLA-backed verification.
 
-**ContractMind API** eliminates these hazards by combining deterministic statutory guardrails, multi-agent LangGraph workflows, dual-path vector retrieval, client-side zero-trust PII scrubbing, and verified advocate escrow dispatch.
+**Advotech Copilot (JusticeSphere AI)** — this backend API and the ContractMind engine inside it — eliminates these hazards by combining deterministic statutory guardrails, multi-agent LangGraph workflows, dual-path vector retrieval, browser-first + server-side PII scrubbing, and verified advocate escrow dispatch. (Frontend: [mahmudulhasantasin/Outliers](https://github.com/mahmudulhasantasin/Outliers).)
 
 ---
 
@@ -238,13 +238,16 @@ A rigorous full-system security evaluation was conducted across the backend code
 
 ---
 
-## 📡 Exhaustive API Specification (30+ Endpoints)
+## 📡 Exhaustive API Specification (165 Operations, 12 Routers)
+
+> Live OpenAPI: [`/api/openapi.json`](https://legal-copilot-backend-088i.onrender.com/api/openapi.json) · Swagger UI: [`/api/docs`](https://legal-copilot-backend-088i.onrender.com/api/docs). The tables below group the surface by router; the OpenAPI spec is the authoritative full list (165 operations, 81 schemas).
 
 ### Authentication & User Management (`/api/auth`)
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
-| `POST` | `/api/auth/register` | Public | Register new user with email/password and generate 6-digit OTP |
+| `POST` | `/api/auth/register/email` | Public | Register new user with email/password and generate 6-digit OTP |
 | `POST` | `/api/auth/verify-otp` | Public | Verify OTP code with brute-force lockout protection |
+| `POST` | `/api/auth/resend-otp` | Public | Resend OTP code (rate-limited, lockout-aware) |
 | `POST` | `/api/auth/login` | Public | Authenticate user, return JWT bearer token with `tv` version claim |
 | `POST` | `/api/auth/demo-login` | Evaluation (off by default) | Judge quick-access for `general` / `lawyer` / `enterprise_admin` when `ENABLE_DEMO_LOGIN=true` and/or `DEMO_ACCESS_CODE` is set (code required when configured). **Admin is never issued here** — the judge-admin account is credential-only, seeded via `ADMIN_DEMO_PASSWORD`. |
 | `POST` | `/api/auth/google` | Public | Verify Google OAuth 2.0 ID token and create/login user |
@@ -333,6 +336,23 @@ A rigorous full-system security evaluation was conducted across the backend code
 | `DEMO_ACCESS_CODE` | No | `—` | Optional extra gate for instant demo entry (judges arrive via `?demo_code=` pack link) |
 | `ADMIN_DEMO_PASSWORD` | No | `—` | Seeds/rotates the credential-only judge-admin account at startup. Never commit a value |
 | `INSTANT_JUDGE_MODE` | No | `false` | Deterministic routing to the fixed demo lawyer (presentation deployments; OR-combined with the DB admin toggle) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | No | `1440` | JWT lifetime in minutes |
+| `ALGORITHM` | No | `HS256` | JWT signing algorithm |
+| `HF_TOKEN` | No | `—` | Optional Hugging Face token (private embedding models) |
+| `EMBED_MODEL` | No | `intfloat/multilingual-e5-small` | Embedding model used via Qdrant cloud inference |
+| `PRIMARY_LLM` | No | `gemini` | Preferred primary provider (`gemini` / `openrouter` / `zai` / `groq`) |
+| `GEMINI_SECONDARY_MODEL` / `GEMINI_TERTIARY_MODEL` | No | flash-preview / 3.1-flash-lite | Gemini waterfall tiers 2 and 3 |
+| `OPENROUTER_MODEL` | No | `meta/muse-ember-1.1:free` | OpenRouter fallback model slug |
+| `GROQ_MAX_TOKENS` | No | `950` | Groq output-token budget (free-tier OTPM guard) |
+| `ZAI_API_KEY` / `ZAI_MODEL` | No | `—` / `glm-4.5-flash` | Z.AI last-resort fallback provider |
+| `GOOGLE_CLIENT_ID` | No | `—` | Google OAuth client ID for Google sign-in verification |
+| `TAVILY_API_KEY` | No | `—` | Live gazette/judgment search provider key |
+| `OTP_MAX_ATTEMPTS` / `OTP_LOCKOUT_MINUTES` | No | `5` / `15` | OTP brute-force lockout policy |
+| `MAX_*_UPLOAD_MB` | No | `20/10/10/5/10` | Upload caps: contract / playbook / lawyer proof / avatar / voice (MB) |
+| `CLAMAV_ENABLED` / `CLAMAV_REQUIRED` | No | `false` / `false` | Optional ClamAV antivirus scan (sandboxed parsing is on by default) |
+| `SANDBOX_PARSER_ENABLED` / `SANDBOX_PARSER_TIMEOUT_S` | No | `true` / `90` | Isolated-subprocess document parsing |
+| `STT_PROVIDER` / `GROQ_STT_MODEL` / `TTS_DEFAULT_VOICE_BN` / `TTS_DEFAULT_VOICE_EN` | No | `auto` / whisper-large-v3 / bn-BD-Nabanita / en-US-Aria | Voice-mode providers and default voices |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `EMAILS_FROM_EMAIL` | No | `—` | Outbound email (OTP, offer notifications); falls back to local logging when unset |
 
 ---
 
@@ -377,6 +397,24 @@ uvicorn app.main:app --host 0.0.0.0 --port 7860 --reload
 Interactive API documentation:
 - **Swagger UI**: [http://localhost:7860/api/docs](http://localhost:7860/api/docs)
 - **ReDoc**: [http://localhost:7860/api/redoc](http://localhost:7860/api/redoc)
+- **Health**: `GET http://localhost:7860/health`
+
+> Note: the schema auto-creates and idempotently migrates missing tables/columns at startup (see `app/main.py` lifespan), so step 5 is only needed for a fully explicit fresh-database setup.
+
+### 7. Judge / Presentation Demo (local)
+
+To reproduce the live judge experience locally, add to `.env` (never commit real values):
+
+```bash
+ENABLE_DEMO_LOGIN=true          # server-side instant switch ON
+DEMO_PASSWORD=<choose one>      # seeds general/lawyer/enterprise demo accounts (real passwords)
+ADMIN_DEMO_PASSWORD=<choose a different strong one>  # credential-only judge-admin
+INSTANT_JUDGE_MODE=true         # fixed demo-lawyer routing for review requests
+```
+
+- Demo accounts are seeded at startup into your local DB with those real passwords (hashed) — manual email+password login works anytime.
+- `POST /api/auth/demo-login` with `{"role":"general"|"lawyer"|"enterprise_admin"}` issues a token without a password **only while the switch above is ON** (optionally also requiring `DEMO_ACCESS_CODE`). **Admin is never issued this way.**
+- The merged statute corpus lives in Qdrant Cloud (see §1 note) — point `QDRANT_URL`/`QDRANT_API_KEY` at the live cluster (ask the team) or re-ingest from the tracked gazette scripts. Without Qdrant/Postgres/LLM keys the API still boots, but RAG/audit endpoints need them.
 
 ---
 
@@ -385,10 +423,10 @@ Interactive API documentation:
 ### Build and Run with Docker
 ```bash
 # Build Docker image
-docker build -t contractmind-api:latest .
+docker build -t advotech-backend:latest .
 
 # Run container
-docker run -d -p 7860:7860 --env-file .env contractmind-api:latest
+docker run -d -p 7860:7860 --env-file .env advotech-backend:latest
 ```
 
 ### Render Deployment Specification
@@ -404,11 +442,14 @@ This repository is configured for native **Render Docker Web Services**:
 The test suite covers security mitigations, OCR policies, LLM fallback chains, and financial transaction integrity:
 
 ```bash
-# Run complete test suite (198 test cases)
-pytest -v
+# Run complete test suite (198 test cases) — dummy env mirrors CI (.github/workflows/ci.yml)
+ENVIRONMENT=development SECRET_KEY=ci-test-secret DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/test QDRANT_URL=http://localhost:6333 QDRANT_API_KEY=ci-test-qdrant-key pytest -q
 
 # Run security regression tests specifically
 pytest tests/test_security_fixes.py -v
+
+# Tracked gold benchmark (126 cases; report committed at scripts/benchmark/reports/latest_summary.md)
+python scripts/benchmark/run_benchmark.py --help
 ```
 
 **Results**: `198 passed, 0 failed` (`pip install -r requirements-dev.txt` installs `pytest`, `pytest-asyncio`, and `aiosqlite` for running the suite locally or in CI). The suite includes PII-scrubbing parity tests (frontend/backend patterns) and demo-login security tests (access-code gating, admin never demo-issued, seeded real demo passwords).
