@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     # ✅ SEC-AUTH-02: "production" environments must set a real SECRET_KEY — the weak
     # fallback below is only tolerated in development (a warning is logged there).
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    ENABLE_DEMO_LOGIN: bool = os.getenv("ENABLE_DEMO_LOGIN", "true").strip().lower() in ("1", "true", "yes", "on")
     SECRET_KEY: str = os.getenv("SECRET_KEY", "temporary-fallback-secret-key-change-in-env")
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))

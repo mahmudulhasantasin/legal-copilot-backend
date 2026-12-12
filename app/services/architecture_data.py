@@ -91,9 +91,9 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
         "endpoint": "POST /api/chat/query · SSE /api/chat/stream",
         "metrics": {
             "latency": "1.2s - 2.8s",
-            "corpus_size": "35,000+ Codified Sections (3,547 Acts)",
+            "corpus_size": "38,378 Codified Sections (1,385+ Acts · 3,791 Aliases)",
             "primary_model": "Google Gemini 3.5 Flash Lite",
-            "fallback_model": "Groq Qwen 2.5 27B & Z.AI GLM-4 Waterfall",
+            "fallback_model": "OpenRouter (Muse) → Groq Qwen 3.8 27B",
             "stages_count": 6,
             "accuracy_score": "91.7% Precision (Hit@K 93.9%)",
             "supported_formats": "Bengali, Banglish & English Queries",
@@ -148,12 +148,12 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "label": "Dual-Path Hybrid Retriever",
                 "layer": "04. Hybrid Retrieval",
                 "tech": "Qdrant Cloud, e5-small, FastMCP",
-                "role": "Dense statutory embedding search + 3,547 Act Alias exact lookup",
+                "role": "Dense statutory embedding search + 3,791-Alias / 1,385-Act exact lookup",
                 "status": "LIVE",
                 "service_module": "app/services/retriever.py & app/services/query_analyzer.py",
                 "inputs": ["Normalized Legal Query", "Act Alias Dictionary"],
                 "outputs": ["Top-K Statutory Chunks", "Official Gazette Metadata", "Case-law Precedents"],
-                "description": "Path A executes exact dictionary match on 3,547 Bangladesh Acts and sections. Path B runs dense cosine similarity across 35,000+ vector chunks (threshold 0.78). Conditionally calls FastMCP if case-law is required.",
+                "description": "Path A executes exact dictionary match on 1,385+ Bangladesh Acts (3,791 bilingual aliases) and sections. Path B runs dense cosine similarity across 38,378 vector chunks (threshold 0.78). Conditionally calls FastMCP if case-law is required.",
                 "communication": ["Qdrant Cloud", "MCP Precedent Server", "LLM Reasoner"],
                 "code_snippet": "docs = await hybrid_retriever.aretrieve(query, top_k=5)\nif state['needs_case_law']: docs += await call_mcp_search(query)"
             },
@@ -679,7 +679,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
         "runtime": "FastMCP + Stateless HTTP + Qdrant Cloud (bd_laws_e5_small) + Tavily",
         "tagline": "8 Production Legal Tools, Dynamic Resources & Prompts over Proxy-Safe Stateless HTTP",
         "design_pattern": "Standardized MCP Tool Boundary with DNS Rebinding Protection & Anti-Repeal Shield",
-        "endpoint": "https://bd-legal-mcp-server.onrender.com (POST /mcp · GET /health)",
+        "endpoint": "https://bd-legal-mcp-server-z1ea.onrender.com (POST /mcp · GET /health)",
         "metrics": {
             "latency": "280ms (Statute) · 1.4s (Case Law)",
             "corpus_size": "35,000+ Sections (8 Tools · 2 Resources · 2 Prompts)",
@@ -711,7 +711,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "outputs": ["JSON-RPC 2.0 request payload over HTTP POST"],
                 "description": "External AI agents and IDE assistants (Cursor, Claude Desktop) connect to Bangladesh-Legal-MCP to access verified statutory provisions, repeal checks, and Supreme Court precedents.",
                 "communication": ["FastMCP Security Gateway via HTTPS POST"],
-                "code_snippet": '{\n  "mcpServers": {\n    "bd-legal": {\n      "url": "https://bd-legal-mcp-server.onrender.com/mcp"\n    }\n  }\n}'
+                "code_snippet": '{\n  "mcpServers": {\n    "bd-legal": {\n      "url": "https://bd-legal-mcp-server-z1ea.onrender.com/mcp"\n    }\n  }\n}'
             },
             {
                 "id": "mcp_gateway",
@@ -723,9 +723,9 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "service_module": "mcp.server.fastmcp: FastMCP('Bangladesh-Legal-MCP')",
                 "inputs": ["Incoming HTTP POST request with JSON-RPC 2.0 payload"],
                 "outputs": ["Validated tool/resource dispatch context, /health response"],
-                "description": "Enforces DNS rebinding protection with allowed_hosts ('bd-legal-mcp-server.onrender.com', 'localhost:*'). Operates in stateless_http=True and json_response=True mode for 100% proxy resilience. Exposes GET /health for UptimeRobot monitoring.",
+                "description": "Enforces DNS rebinding protection with allowed_hosts ('bd-legal-mcp-server-z1ea.onrender.com', 'localhost:*'). Operates in stateless_http=True and json_response=True mode for 100% proxy resilience. Exposes GET /health for UptimeRobot monitoring.",
                 "communication": ["MCP Client", "Statute Engine", "Anti-Repeal Shield", "Case Law Engine"],
-                "code_snippet": 'security = TransportSecuritySettings(\n    enable_dns_rebinding_protection=True,\n    allowed_hosts=["bd-legal-mcp-server.onrender.com", "localhost:*"],\n    allowed_origins=["https://bd-legal-mcp-server.onrender.com", "http://localhost:*"]\n)\nmcp = FastMCP("Bangladesh-Legal-MCP", transport_security=security, json_response=True, stateless_http=True)'
+                "code_snippet": 'security = TransportSecuritySettings(\n    enable_dns_rebinding_protection=True,\n    allowed_hosts=["bd-legal-mcp-server-z1ea.onrender.com", "localhost:*"],\n    allowed_origins=["https://bd-legal-mcp-server-z1ea.onrender.com", "http://localhost:*"]\n)\nmcp = FastMCP("Bangladesh-Legal-MCP", transport_security=security, json_response=True, stateless_http=True)'
             },
             {
                 "id": "mcp_statute",
@@ -737,7 +737,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "service_module": "legal_mcp_server: search_statutes & get_statute_by_section",
                 "inputs": ["Semantic query, optional act_name filter, exact section number"],
                 "outputs": ["Ranked statute chunks with similarity scores, verbatim gazette text, table of contents"],
-                "description": "Performs semantic dense search across 35,000+ sections (1,200+ acts from bdlaws.minlaw.gov.bd) with e5-small embeddings (query: prefix, min score 0.36, unfiltered fallback 0.42). Also provides verbatim exact section scrolling and act table of contents.",
+                "description": "Performs semantic dense search across 38,378 sections (1,385+ acts from bdlaws.minlaw.gov.bd) with e5-small embeddings (query: prefix, min score 0.36, unfiltered fallback 0.42). Also provides verbatim exact section scrolling and act table of contents.",
                 "communication": ["Qdrant Cloud Vector DB (bd_laws_e5_small)", "Act Normalizer"],
                 "code_snippet": "@mcp.tool()\nasync def search_statutes(query: str, act_name: str = '', max_results: int = 5):\n    # Semantic e5-small search over 35,000+ sections\n@mcp.tool()\ndef get_statute_by_section(act_name: str, section_number: str):\n    # Exact verbatim text scroll from Qdrant\n@mcp.tool()\ndef list_act_sections(act_name: str, limit: int = 60):\n    # Act table of contents in numerical order"
             },
@@ -801,12 +801,12 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "component_id": "mcp_gateway",
                 "component_name": "FastMCP Security Gateway",
                 "service_module": "legal_mcp_server: TransportSecuritySettings",
-                "operation": "Validates incoming request origin against TransportSecuritySettings allowed_hosts, preventing DNS rebinding exploits on bd-legal-mcp-server.onrender.com.",
+                "operation": "Validates incoming request origin against TransportSecuritySettings allowed_hosts, preventing DNS rebinding exploits on bd-legal-mcp-server-z1ea.onrender.com.",
                 "input_data": "HTTP POST request with Host header and JSON-RPC 2.0 initialize payload.",
                 "output_data": "Sanitized session context with allowed host validation.",
                 "validation_check": "TransportSecuritySettings allowlist check; reject unauthorized DNS rebinding headers.",
                 "next_stage": "Stateless HTTP Routing & Health Check",
-                "code_reference": 'security = TransportSecuritySettings(\n    enable_dns_rebinding_protection=True,\n    allowed_hosts=["bd-legal-mcp-server.onrender.com", "localhost:*"],\n    allowed_origins=["https://bd-legal-mcp-server.onrender.com", "http://localhost:*"]\n)'
+                "code_reference": 'security = TransportSecuritySettings(\n    enable_dns_rebinding_protection=True,\n    allowed_hosts=["bd-legal-mcp-server-z1ea.onrender.com", "localhost:*"],\n    allowed_origins=["https://bd-legal-mcp-server-z1ea.onrender.com", "http://localhost:*"]\n)'
             },
             {
                 "step": 2,

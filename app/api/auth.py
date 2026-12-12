@@ -983,7 +983,13 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
 async def demo_login(payload: DemoLoginRequest, db: AsyncSession = Depends(get_db)):
     """Fast-access demo authentication for hackathon judges and evaluators.
     Issues a valid, signed JWT token and auto-provisions or activates the demo profile.
+    Controlled by settings.ENABLE_DEMO_LOGIN (set ENABLE_DEMO_LOGIN=false in strict prod).
     """
+    if not settings.ENABLE_DEMO_LOGIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo login is disabled in this environment.",
+        )
     role_key = (payload.role or "").strip().lower()
 
     if role_key in ("general", "client", "freelancer", "sme"):

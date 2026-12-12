@@ -1,0 +1,26 @@
+Proprietary Software License
+
+Copyright (c) 2026 Advotech / ContractMind (Outliers). All Rights Reserved.
+
+NOTICE: All source code, documentation, statutory datasets, schemas, prompts,
+architecture designs, and associated materials in this repository are the
+proprietary intellectual property of Advotech / ContractMind (Outliers).
+
+Permitted Evaluation Access:
+- Viewing and executing this repository solely for hackathon judging,
+  automated code evaluation, or authorized security review is permitted.
+
+Restrictions:
+- You may NOT copy, reproduce, modify, merge, publish, distribute,
+  sublicense, or sell any part of this software or its derivatives, in
+  whole or in part, for commercial or non-commercial purposes, without the
+  prior written permission of the copyright holder.
+- No license or right is granted by implication, estoppel, or otherwise,
+  except as explicitly stated in writing by the copyright holder.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.

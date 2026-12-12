@@ -33,13 +33,14 @@ from app.config import Settings
 from app.core.database import Base
 from app.core.security import build_token_payload, get_current_user
 from app.models.user import User, UserRole, SubscriptionTier
+from app.models.lawyer import LawyerProfile
 from app.services.email_service import _mask_codes_in_body
 
 
 @pytest.fixture
 async def async_db():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
-    tables = [User.__table__]
+    tables = [User.__table__, LawyerProfile.__table__]
     async with engine.begin() as conn:
         await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
 

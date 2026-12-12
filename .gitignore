@@ -106,6 +106,9 @@ data/laws/all_bangladesh_laws.json
 *.bak*
 *.bak-*
 scripts/benchmark/reports/
+!scripts/benchmark/reports/_local_audit_score.txt
+!scripts/benchmark/reports/local_models_grounded_test.txt
+!scripts/benchmark/reports/latest_summary.md
 .zcode/
 
 # ==========================================

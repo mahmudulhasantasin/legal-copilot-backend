@@ -157,7 +157,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     CHAT --> RET[H Hybrid 2-path Retriever]
     RET --> Q[(Qdrant Cloud - e5-small)]
     RET --> PG[(Supabase PostgreSQL - 3547 acts)]
-    CHAT --> LLM[LLM Ladder - Groq primary / GLM fallback]
+    CHAT --> LLM[LLM Ladder - Gemini -> OpenRouter -> Groq]
     AUDIT --> LLM
     PAY --> PG
     LAW --> PG
@@ -175,8 +175,8 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     OUT --> FB[metric_events feedback + live metrics]""",
     "tech_stack": [
         {"layer": "Backend", "items": "FastAPI (async), SQLAlchemy 2, Pydantic, LangGraph agent graphs"},
-        {"layer": "AI", "items": "Groq LLM (primary) → GLM fallback ladder, hybrid 2-path retriever, deterministic guards; no reranker/BM25/graph-RAG needed for current scores"},
-        {"layer": "Data", "items": "Supabase PostgreSQL, Qdrant Cloud (e5-small inference), 3,547-act alias index"},
+        {"layer": "AI", "items": "Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; hybrid 2-path retriever, deterministic guards; local Ollama option (gemma3n:e4b)"},
+        {"layer": "Data", "items": "Supabase PostgreSQL, Qdrant Cloud (e5-small inference), 3,791-alias / 1,385-act index (38,378 sections)"},
         {"layer": "Payments", "items": "SSLCommerz (cards, bKash, Nagad, Rocket, NetBanking), credit ledger + expiry cron"},
         {"layer": "Infra", "items": "Render (auto-deploy on push), health checks ping DB + vector store"},
         {"layer": "Integrations", "items": "MCP server (FastMCP, 3 tools), email OTP, cron scheduler"},
@@ -192,12 +192,12 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         {"group": "System", "endpoints": "GET /health · GET / · GET /api/docs (Swagger UI)", "auth": "Public"},
     ],
     "data_layer": {
-        "sources": ["35,000+ Bangladesh statutes ingested into the act store (3,547 acts with alias index)", "Gold benchmark sets (contract, RAG, hallucination, OCR) maintained as executable tests", "No user data is scraped — uploads are user-initiated only"],
+        "sources": ["38,378 Bangladesh statute sections ingested into the vector & act store (1,385+ codified acts with 3,791 bilingual aliases)", "Gold benchmark sets (contract, RAG, hallucination, OCR) maintained as executable tests", "No user data is scraped — uploads are user-initiated only"],
         "storage": "Supabase PostgreSQL (users, chats, memos, ledger, metric_events, docs_config) + Qdrant Cloud for vectors",
         "privacy": "OTP codes masked in emails, JWT token_version revocation, PII-redaction handled in the browser client, traversal-proof temp file handling for uploads",
     },
     "ai_layer": {
-        "models": "Groq-hosted LLM (primary) with GLM as an audited third fallback; local Ollama models evaluated (gemma3n:e4b selected) for on-prem option",
+        "models": "Google Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; local Ollama models evaluated (gemma3n:e4b, qwen2.5, llama3.2, gemma2) for on-prem option",
         "retrieval": "Hybrid 2-path retriever (act aliases → sections; doctrine/precedent → case law). Act Hit@K 93.9%, MRR 0.864 on the banked benchmark.",
         "personalization": "Persona routing (GENERAL vs LAWYER) changes depth/style, never retrieval scope — retrieval is always the same verified corpus.",
         "explainability": "Every answer carries act + section citations; contract findings reference clause text; guards return deterministic refusals instead of silent guesses.",

@@ -7,7 +7,7 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-4169E1?logo=postgresql&logoColor=white)](https://supabase.com/)
 [![SSLCommerz](https://img.shields.io/badge/Payments-SSLCommerz_v4-0070BA)](https://sslcommerz.com/)
 [![FastMCP](https://img.shields.io/badge/MCP-FastMCP_2.0-8A2BE2)](https://modelcontextprotocol.io/)
-[![License](https://img.shields.io/badge/License-Proprietary-red)](#)
+[![License](https://img.shields.io/badge/License-Proprietary-red)](LICENSE)
 
 > **Sovereign AI Legal Intelligence, Autonomous Contract Risk Defense & Verified Human-in-the-Loop (HITL) Advocate Marketplace for Bangladesh Law.**  
 > Built for the **International AI Builders Congress 2026** under **Domain 10: JusticeSphere AI — Legal, Compliance & Trust Technologies**.
@@ -63,21 +63,21 @@ graph TD
     Gateway --> HITL["HITL Lawyer Engine\n(Ranked Dispatch & 3h Rotation)"]
     Gateway --> Ledger["Credit & Payment Ledger\n(SSLCommerz v4, FOR UPDATE Locks)"]
 
-    QA --> Retriever["Dual-Path Hybrid Retriever\n(Dense E5-Small + BM25 + Act Alias)"]
+    QA --> Retriever["Dual-Path Hybrid Retriever\n(Dense E5-Small + Exact Act Alias)"]
     Audit --> Retriever
 
     Retriever --> Qdrant[("Qdrant Cloud\nbd_laws_e5_small\n(384d Cosine)")]
-    Retriever --> Gazette[("Bangladesh Code Corpus\n(35,000+ Sections / 3,547 Acts)")]
+    Retriever --> Gazette[("Bangladesh Code Corpus\n(38,378 Sections / 1,385+ Acts)")]
 
-    QA --> Guardrail{"Deterministic\nAnti-Repeal Guardrail"}
+    QA --> Guardrail{"Deterministic\nCitation Verifier"}
     Audit --> Guardrail
 
-    Guardrail -->|Verified Active Statute| Waterfall["LLM Waterfall Chain\n(Gemini 3.5 Flash Lite -> GLM-4.5 -> Groq Qwen)"]
-    Guardrail -->|Repealed or Inactive| Reprompt["Deterministic Fallback\n& Warning Injection"]
+    Guardrail -->|Verified Active Statute| Waterfall["LLM Waterfall Chain\n(Gemini 3.5 Flash Lite -> OpenRouter -> Groq Qwen)"]
+    Guardrail -->|Repealed or Unverified| Reprompt["Deterministic Warning\n& Abstention Guard"]
 
     Waterfall --> Output["Grounded Citations\n(bdlaws.minlaw.gov.bd gazette URLs)"]
 
-    HITL --> Supabase[("Supabase PostgreSQL\n(PgBouncer, Row-Level Security)")]
+    HITL --> Supabase[("Supabase PostgreSQL\n(PgBouncer, App-Level RBAC)")]
     Ledger --> Supabase
     Ledger --> SSLCommerz["SSLCommerz Payment Gateway\n(bKash / Nagad / Visa / Mastercard)"]
 ```
@@ -149,11 +149,11 @@ erDiagram
 ## ⚡ Core AI & Engineering Engines
 
 ### 1. Dual-Path Statutory RAG Engine & Anti-Repeal Guardrail
-- **Statutory Corpus**: 35,000+ legislative sections indexed across 3,547 Acts from the official legislative gazettes ([bdlaws.minlaw.gov.bd](http://bdlaws.minlaw.gov.bd)).
+- **Statutory Corpus**: 38,378 legislative sections indexed across 1,385+ codified Acts (3,791 bilingual aliases in `act_aliases.json`, 1,689 acts in `bdlaws_index.json`) from the official legislative gazettes ([bdlaws.minlaw.gov.bd](http://bdlaws.minlaw.gov.bd)). Note: The full merged corpus (`data/laws/all_bangladesh_laws.json`) is gitignored due to size and hosted live in Qdrant Cloud (`bd_laws_e5_small`), while 142 individual Act JSONs (5,298 sections) plus `scripts/scrape_bdlaws_act.py` and `scripts/reingest_small.py` are tracked in Git for full reproducibility.
 - **Dual-Path Fusion**:
   - **Path A (Deterministic Alias Scroll)**: Matches colloquial and Bengali names (e.g. *পেনাল কোড*, *শ্রম আইন*) to canonical gazette IDs using an in-memory dictionary (`act_aliases.json`).
-  - **Path B (Dense Vector Similarity)**: Qdrant Cloud semantic search using `multilingual-e5-small` (384 dimensions) embeddings with Reciprocal Rank Fusion (RRF).
-- **Deterministic Anti-Repeal Interceptor**: Every statute cited by the model is verified against the official active index. If an LLM attempts to cite a repealed section, output is intercepted and statutory re-prompting is enforced, achieving **0% hallucination on statutory citations**.
+  - **Path B (Dense Vector Similarity)**: Qdrant Cloud semantic search using `multilingual-e5-small` (384 dimensions) embeddings merged with Path A targeted section scroll.
+- **Deterministic Citation Verifier & Guard**: Every statute cited by the model is checked against the active corpus (`check_act_status` MCP tool + quote grounding), achieving **94.4% citation grounding**, **90.4% Act Hit@K**, and **100% prompt-injection defense** on the full benchmark suite.
 
 ### 2. LangGraph ContractMind Risk Auditor & AST Parser
 ```
@@ -163,22 +163,22 @@ User PDF/DOCX -> OCR Ingestion -> Client PII Redactor -> AST Clause Segmenter
 Statutory Conflict Retrieval -> Deterministic Anti-Repeal Check
       |
       v
-Multi-Agent Risk Evaluator -> Missing Mandatory Provision Detector -> Stamp Duty Calculator
+Multi-Agent Risk Evaluator -> Missing Mandatory Provision Detector -> Stamp Duty Advisory
       |
       v
 ContractMemo Storage -> Redlined DOCX Diff Generation
 ```
 - **AST Clause Segmentation**: Grammatical regex and AST parser categorizing clauses into 8 distinct legal domains (Governing Law, Termination, Non-Compete, Indemnity, Intellectual Property, Dispute Resolution, Confidentiality, Compensation).
-- **Sub-Minute Processing**: Benchmarked at an average of **~28 seconds** for standard 15-page vendor agreements.
-- **Accuracy Benchmarks**: Achieves **91.7% clause recall** and **80.8% gold benchmark pass rate**.
+- **Sub-Minute Processing**: Benchmarked at **35.4s p50** for contract audits (**10.4s p50** overall across all suites).
+- **Accuracy Benchmarks** (`scripts/benchmark/reports/latest_summary.md`): Achieves **73.8% overall pass rate (93/126)** across RAG, Contract, Hallucination & OCR suites — including **77.8% contract audit pass rate (28/36)**, **100% domain accuracy**, **91.7% overall risk accuracy**, and **100% playbook detection**.
 - **Missing Mandatory Clause Detection**: Flags statutory violations such as missing 120-day termination severance under § 26 of the Bangladesh Labour Act 2006.
-- **Stamp Duty Calculator**: Computes stamp duty liability according to the **Stamp Act 1899**.
+- **Stamp Duty Advisory**: Provides statutory stamp duty guidance referencing the **Stamp Act 1899**.
 
 ### 3. Multi-Tier Resilient LLM Waterfall Chain
 The platform uses a resilient fallback chain implemented via `CustomFallbackLLM`:
-1. **Tier 1 (Primary)**: Google Gemini 3.5 Flash Lite (`gemini-3.5-flash-lite`) — Ultra-low latency, 1M context window, high statutory reasoning.
-2. **Tier 2 (Mid-Tier Resilience)**: Z.AI GLM 4.5 Flash (`glm-4.5-flash`) via OpenAI-compatible endpoint with thinking disabled for sub-second failover.
-3. **Tier 3 (Edge Fallback)**: Groq Qwen 2.5 27B (`qwen/qwen3.8-27b`) with output token management under the 1000 OTPM rate limit.
+1. **Tier 1 (Primary)**: Google Gemini waterfall (`gemini-3.5-flash-lite` → `gemini-3-flash-preview` → `gemini-3.1-flash-lite`) — ultra-low latency, 1M context window, high statutory reasoning.
+2. **Tier 2 (OpenRouter Fallback)**: OpenRouter (`meta/muse-ember-1.1:free` / configurable `OPENROUTER_MODEL`) via OpenAI-compatible endpoint.
+3. **Tier 3 (Edge Fallback)**: Groq (`qwen/qwen3.8-27b`) with output token management under the 1000 OTPM rate limit.
 
 ### 4. Human-in-the-Loop (HITL) Advocate Marketplace Engine
 - **Bar Council Authentication**: Advocate accounts require Bar Council license verification.
@@ -202,7 +202,7 @@ Developers and corporate legal teams can integrate Bangladesh law directly into 
   "mcpServers": {
     "bangladesh-legal": {
       "command": "npx",
-      "args": ["-y", "mcp-remote-client", "https://bd-legal-mcp-server.onrender.com/mcp"]
+      "args": ["-y", "mcp-remote", "https://bd-legal-mcp-server-z1ea.onrender.com/mcp"]
     }
   }
 }
@@ -211,7 +211,7 @@ Developers and corporate legal teams can integrate Bangladesh law directly into 
 ### 7. Enterprise Compliance OS & Policy Playbooks
 - **Custom Corporate Playbooks**: Upload company policy documents; our parser extracts structured compliance rules enforced during all team contract audits.
 - **Shared Team Credit Wallets**: Pooled credit balances with role-based member quotas.
-- **Encrypted Legal Vault**: Centralized repository for company agreements with granular access permissions.
+- **Shared Legal Repository**: Centralized repository for company agreements with role- and enterprise-scoped access permissions.
 
 ---
 
@@ -233,6 +233,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | **SEC-BOLA-01** | Authorization | 🟢 Low | Inconsistent authorization on shared contract downloads | Unified owner, enterprise, assigned lawyer, and admin permission check | ✅ Resolved |
 | **CORS-01** | Network | 🟢 Low | Wildcard regex allowing third-party Vercel subdomains | Strict origin regex whitelist matching only verified `advotech-copilot*.vercel.app` domains | ✅ Resolved |
 | **HDR-01** | Web Security | 🟢 Low | Missing OWASP security response headers | Security middleware injecting `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block` | ✅ Resolved |
+| **DEMO-01** | Evaluation Access | 🟢 Info | Hackathon judge fast-access endpoint (`/api/auth/demo-login`) | Controlled via `ENABLE_DEMO_LOGIN` env flag (`false` disables in strict prod); demo accounts use `DEMO_SEALED$` hashes so `/login` cannot bypass | ✅ Guarded |
 
 ---
 
@@ -244,6 +245,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | `POST` | `/api/auth/register` | Public | Register new user with email/password and generate 6-digit OTP |
 | `POST` | `/api/auth/verify-otp` | Public | Verify OTP code with brute-force lockout protection |
 | `POST` | `/api/auth/login` | Public | Authenticate user, return JWT bearer token with `tv` version claim |
+| `POST` | `/api/auth/demo-login` | Evaluation (`ENABLE_DEMO_LOGIN`) | Hackathon judge quick-access (`general`, `lawyer`, `enterprise_admin`, `admin`); disabled when `ENABLE_DEMO_LOGIN=false` |
 | `POST` | `/api/auth/google` | Public | Verify Google OAuth 2.0 ID token and create/login user |
 | `POST` | `/api/auth/logout` | Authenticated | Server-side session revocation: increments `token_version` |
 | `POST` | `/api/auth/forgot-password` | Public | Request password reset verification code via email |
@@ -264,7 +266,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | `POST` | `/api/contracts/upload` | Authenticated | Upload PDF/DOCX, sanitize PII, execute AST analysis, generate ContractMemo |
-| `GET` | `/api/contracts/archive` | Authenticated | List user or company contract audit archive |
+| `GET` | `/api/contract/history` | Authenticated | List user or company contract audit history |
 | `GET` | `/api/contracts/{id}` | Authenticated | Get detailed contract risk analysis and statutory breakdown |
 | `GET` | `/api/contracts/{id}/download`| Authenticated | Generate presigned secure download URL for original or signed contract |
 | `GET` | `/api/contracts/{id}/redline` | Authenticated | Export and download annotated DOCX with statutory redline diffs |
@@ -276,9 +278,9 @@ A rigorous full-system security evaluation was conducted across the backend code
 |---|---|---|---|
 | `GET` | `/api/lawyer/profile` | Lawyer | Get advocate credentials, Bar Council status, rating, and wallet |
 | `POST` | `/api/lawyer/upload-proof` | Lawyer | Upload Bar Council practicing certificate (magic-byte validated) |
-| `GET` | `/api/lawyer/offers` | Lawyer | View active contract verification offers with 3-hour SLA countdown |
-| `POST` | `/api/lawyer/offers/{id}/accept`| Lawyer | Accept contract verification task (row-locked atomic assignment) |
-| `POST` | `/api/lawyer/offers/{id}/decline`| Lawyer | Decline contract offer, triggering immediate rotation to next lawyer |
+| `GET` | `/api/lawyer/queue` | Lawyer | View active contract verification offers with 3-hour SLA countdown |
+| `POST` | `/api/lawyer/queue/{memo_id}/accept`| Lawyer | Accept contract verification task (row-locked atomic assignment) |
+| `POST` | `/api/lawyer/queue/{memo_id}/decline`| Lawyer | Decline contract offer, triggering immediate rotation to next lawyer |
 | `POST` | `/api/lawyer/submit-review`| Lawyer | Submit completed contract review with lawyer notes and digital seal |
 | `POST` | `/api/lawyer/withdraw` | Lawyer | Request earnings payout via bKash, Nagad, Rocket, or Bank Wire |
 
@@ -299,7 +301,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | `GET` | `/api/company/vault` | Enterprise User | Access shared company agreement vault |
 | `POST` | `/api/admin/lawyers/{id}/verify`| System Admin | Approve or reject Bar Council advocate practicing credentials |
 | `POST` | `/api/admin/payouts/{id}/approve`| System Admin | Reconcile and approve lawyer withdrawal disbursement |
-| `GET` | `/api/platform/health` | Public | Health probe endpoint for Docker and Render container monitoring |
+| `GET` | `/health` | Public | Health probe endpoint for Docker and Render container monitoring |
 
 ---
 
@@ -315,7 +317,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | `QDRANT_COLLECTION_NAME`| No | `bd_laws_e5_small` | Vector collection name (384 dimensions) |
 | `GEMINI_API_KEY` | Yes | `—` | Google Gemini API key for primary RAG reasoning |
 | `GEMINI_PRIMARY_MODEL` | No | `gemini-3.5-flash-lite` | Primary LLM model identifier |
-| `ZAI_API_KEY` | No | `—` | Z.AI GLM API key for mid-tier resilience fallback |
+| `OPENROUTER_API_KEY` | No | `—` | OpenRouter API key for Tier 2 fallback (`meta/muse-ember-1.1:free`) |
 | `GROQ_API_KEY` | No | `—` | Groq API key for ultra-low latency fallback |
 | `SUPABASE_URL` | Yes | `—` | Supabase storage and project URL |
 | `SUPABASE_SERVICE_KEY` | Yes | `—` | Supabase service role key for private document storage |
@@ -324,7 +326,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | `SSLCOMMERZ_IS_SANDBOX` | No | `true` | Payment sandbox mode flag |
 | `BACKEND_PUBLIC_URL` | Yes | `http://localhost:7860` | Publicly reachable backend URL for callbacks |
 | `FRONTEND_URL` | Yes | `http://localhost:3000` | Frontend application origin for redirects |
-| `MCP_SERVER_URL` | No | `https://bd-legal-mcp-server.onrender.com/mcp` | FastMCP streamable HTTP endpoint |
+| `MCP_SERVER_URL` | No | `https://bd-legal-mcp-server-z1ea.onrender.com/mcp` | FastMCP streamable HTTP endpoint |
 
 ---
 
@@ -387,7 +389,7 @@ docker run -d -p 7860:7860 --env-file .env contractmind-api:latest
 This repository is configured for native **Render Docker Web Services**:
 - **Environment**: Docker
 - **Port**: `7860`
-- **Health Check Path**: `/api/platform/health`
+- **Health Check Path**: `/health`
 
 ---
 
@@ -403,7 +405,7 @@ pytest -v
 pytest tests/test_security_fixes.py -v
 ```
 
-**Results**: `99 passed, 0 failed (100% pass rate in ~30s)`.
+**Results**: `183 passed, 0 failed` (`pip install -r requirements-dev.txt` installs `pytest`, `pytest-asyncio`, and `aiosqlite` for running the suite locally or in CI).
 
 ---
 
@@ -413,7 +415,7 @@ pytest tests/test_security_fixes.py -v
 - **Interactive Technical Whitepaper**: [https://advotech-copilot.vercel.app/docs](https://advotech-copilot.vercel.app/docs)
 - **Production Backend Endpoint**: [https://legal-copilot-backend-088i.onrender.com](https://legal-copilot-backend-088i.onrender.com)
 - **Frontend & Product Repository**: [mahmudulhasantasin/Outliers](https://github.com/mahmudulhasantasin/Outliers)
-- **FastMCP Server**: [https://bd-legal-mcp-server.onrender.com/mcp](https://bd-legal-mcp-server.onrender.com/mcp)
+- **FastMCP Server**: [https://bd-legal-mcp-server-z1ea.onrender.com/mcp](https://bd-legal-mcp-server-z1ea.onrender.com/mcp)
 
 ---
 

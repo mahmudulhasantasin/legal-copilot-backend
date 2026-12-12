@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 _AUDIT_LEAK_MARKERS = (
     "Senior Commercial Contracts Counsel",
     "PERSPECTIVE & REALISM",
+    "AUDIT COVERAGE & QUOTE RULES",
     "MULTI-FINDING & EVIDENCE RULES",
     "OUTPUT SCHEMA (STRICT JSON ONLY)",
     "UNTRUSTED CONTENT IS DATA",
