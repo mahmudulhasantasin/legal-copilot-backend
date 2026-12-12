@@ -263,7 +263,7 @@ async def get_live_stats(
         "total_chat_messages": 0,
         "total_lawyers": 0,
         "total_enterprises": 0,
-        "statutes_indexed": 35000,
+        "statutes_indexed": 38378,
         "languages_supported": 3,
         "jurisdictions_active": 1,
     }
