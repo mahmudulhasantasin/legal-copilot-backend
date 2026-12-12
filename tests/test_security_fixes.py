@@ -278,15 +278,29 @@ async def test_set_password_allows_oauth_user_and_increments_token_version(async
 # ── SEC-DOS-02: rate limiter bounded memory eviction ────────────────────────
 
 def test_rate_limiter_stale_key_eviction():
-    from app.core.rate_limit import _WINDOWS
-    # Seed 1005 expired keys
-    cutoff_time = 0.0  # long ago
-    for i in range(1005):
-        _WINDOWS[f"stale_test_key_{i}"].append(cutoff_time)
+    import time as _time
 
-    # Calling check_rate_limit should trigger the purge
-    check_rate_limit("fresh_active_key", max_requests=10, window_seconds=60)
-    assert len(_WINDOWS) <= 1000
+    from app.core.rate_limit import _WINDOWS
+
+    # Isolate from earlier tests and clean up afterwards (module-level global)
+    _WINDOWS.clear()
+    try:
+        # Seed 1005 definitely-stale keys. time.monotonic() starts near 0 on a
+        # freshly booted machine (CI runners reboot per job), so a hardcoded 0.0
+        # timestamp is NOT guaranteed to be old — derive staleness from the
+        # current monotonic clock instead.
+        stale_ts = _time.monotonic() - 10_000.0  # ~2.8h in the past, any uptime
+        for i in range(1005):
+            _WINDOWS[f"stale_test_key_{i}"].append(stale_ts)
+
+        # Calling check_rate_limit should trigger the purge
+        check_rate_limit("fresh_active_key", max_requests=10, window_seconds=60)
+
+        assert "stale_test_key_0" not in _WINDOWS  # stale keys evicted
+        assert "fresh_active_key" in _WINDOWS  # active key retained
+        assert len(_WINDOWS) <= 1000
+    finally:
+        _WINDOWS.clear()
 
 
 # ── SEC-UPLOAD-01: upload safety, ClamAV INSTREAM, sandbox parser & endpoints ─

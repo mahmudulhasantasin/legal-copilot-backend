@@ -44,7 +44,13 @@ def check_rate_limit(
             dq.popleft()
         # SEC-DOS-02: Periodic cleanup to prevent unbounded memory growth from millions of transient client IPs
         if len(_WINDOWS) > 1000:
-            stale_keys = [k for k, v in _WINDOWS.items() if not v or v[-1] <= cutoff]
+            # Never evict the key currently being checked: its deque is still empty
+            # until the append below, so a bare `not v` test would drop it and this
+            # call's timestamp would be appended to a detached deque.
+            stale_keys = [
+                k for k, v in _WINDOWS.items()
+                if k != key and (not v or v[-1] <= cutoff)
+            ]
             for k in stale_keys:
                 _WINDOWS.pop(k, None)
 
