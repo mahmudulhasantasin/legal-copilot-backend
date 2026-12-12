@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "serena": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/oraios/serena",
+        "serena",
+        "start-mcp-server",
+        "--context=antigravity"
+      ]
+    },
+    "bangladesh-legal-mcp": {
+      "command": "python",
+      "args": [
+        "-m",
+        "app.services.mcp_server"
+      ]
+    }
+  }
+}
