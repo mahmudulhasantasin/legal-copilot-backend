@@ -1098,7 +1098,7 @@ async def demo_login(payload: DemoLoginRequest, request: Request = None, db: Asy
                     company_type="Public Limited",
                     registration_no="C-148920/2021",
                     tin_no="582910482912",
-                    status=EnterpriseStatus.APPROVED,
+                    status=EnterpriseStatus.ACTIVE,
                     credit_balance=5000,
                     referral_code="GP-LEGAL-2026",
                 )
@@ -1140,7 +1140,7 @@ async def demo_login(payload: DemoLoginRequest, request: Request = None, db: Asy
                 ent = Enterprise(
                     name="Grameenphone Ltd (Demo)",
                     domain="grameenphone.com",
-                    status=EnterpriseStatus.APPROVED,
+                    status=EnterpriseStatus.ACTIVE,
                     credit_balance=5000,
                     referral_code="GP-LEGAL-2026",
                 )

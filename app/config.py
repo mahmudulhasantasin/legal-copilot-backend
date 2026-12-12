@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     # is required, timing-safe compared). Admin is never issuable via demo-login.
     ENABLE_DEMO_LOGIN: bool = os.getenv("ENABLE_DEMO_LOGIN", "false").strip().lower() in ("1", "true", "yes", "on")
     DEMO_ACCESS_CODE: str = os.getenv("DEMO_ACCESS_CODE", "").strip()
+    # When set, startup seeds the demo accounts (general/lawyer/enterprise)
+    # with this as their REAL password (hashed in DB), so judges can also sign
+    # in manually with email+password. Instant (passwordless) demo issuance
+    # still only happens when demo login is enabled server-side (see below).
+    DEMO_PASSWORD: str = os.getenv("DEMO_PASSWORD", "")
     # When set, startup seeds/rotates the judge-admin account
     # (superadmin@contractmind.ai) with this password. Never commit a value.
     ADMIN_DEMO_PASSWORD: str = os.getenv("ADMIN_DEMO_PASSWORD", "")

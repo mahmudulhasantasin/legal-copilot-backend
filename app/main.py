@@ -142,86 +142,16 @@ async def lifespan(app: FastAPI):
             logger.warning(f"Database schema auto-sync note: {db_err}")
 
         # ── Presentation/demo seeding (opt-in via env, never fatal) ──
-        # * ADMIN_DEMO_PASSWORD set -> seed/rotate the judge-admin account with
-        #   that password (admin is credential-only, never demo-login issuable).
-        # * Demo login enabled -> guarantee the fixed demo-lawyer profile exists
-        #   so judge-mode routing always has its target before any demo login.
+        # See app/services/demo_seed.py: real demo passwords seeded from
+        # DEMO_PASSWORD, credential-only judge-admin from ADMIN_DEMO_PASSWORD,
+        # and the fixed demo-lawyer profile whenever demo login is enabled.
         try:
-            from app.config import settings as _settings
+            from app.core.database import AsyncSessionLocal
+            from app.services.demo_seed import seed_presentation_accounts
 
-            if _settings.ADMIN_DEMO_PASSWORD or _settings.demo_login_enabled:
-                import secrets as _secrets
-
-                from sqlalchemy import select as _select
-
-                from app.core.database import AsyncSessionLocal
-                from app.core.security import get_password_hash
-                from app.models.lawyer import LawyerAvailability, LawyerProfile, LawyerStatus
-                from app.models.user import SubscriptionTier, User, UserRole
-
-                async with AsyncSessionLocal() as session:
-                    if _settings.ADMIN_DEMO_PASSWORD:
-                        admin_user = await session.scalar(
-                            _select(User).where(User.email == "superadmin@contractmind.ai")
-                        )
-                        if not admin_user:
-                            admin_user = User(
-                                email="superadmin@contractmind.ai",
-                                hashed_password=get_password_hash(_settings.ADMIN_DEMO_PASSWORD),
-                                full_name="System Administrator",
-                                role=UserRole.ADMIN,
-                                subscription_tier=SubscriptionTier.ENTERPRISE,
-                                credit_balance=99999,
-                                is_active=True,
-                                is_verified=True,
-                            )
-                            session.add(admin_user)
-                        else:
-                            admin_user.hashed_password = get_password_hash(_settings.ADMIN_DEMO_PASSWORD)
-                            admin_user.role = UserRole.ADMIN
-                            admin_user.is_active = True
-                            admin_user.is_verified = True
-                        await session.flush()
-
-                    if _settings.demo_login_enabled:
-                        lawyer_user = await session.scalar(
-                            _select(User).where(User.email == "advocate.tanvir@supremecourt.bd")
-                        )
-                        if not lawyer_user:
-                            lawyer_user = User(
-                                email="advocate.tanvir@supremecourt.bd",
-                                hashed_password=f"DEMO_SEALED${get_password_hash(_secrets.token_urlsafe(32))}",
-                                full_name="Advocate Tanvir Ahmed (Demo Lawyer)",
-                                role=UserRole.LAWYER,
-                                subscription_tier=SubscriptionTier.PRO,
-                                credit_balance=100,
-                                is_active=True,
-                                is_verified=True,
-                            )
-                            session.add(lawyer_user)
-                            await session.flush()
-
-                        lawyer_profile = await session.scalar(
-                            _select(LawyerProfile).where(LawyerProfile.user_id == lawyer_user.id)
-                        )
-                        if not lawyer_profile:
-                            session.add(
-                                LawyerProfile(
-                                    user_id=lawyer_user.id,
-                                    bar_council_id="BC-48291/2019",
-                                    experience_years=8,
-                                    specializations=["Corporate & Labour Law", "Commercial Contracts", "Arbitration"],
-                                    status=LawyerStatus.APPROVED,
-                                )
-                            )
-                        else:
-                            if lawyer_profile.status != LawyerStatus.APPROVED:
-                                lawyer_profile.status = LawyerStatus.APPROVED
-                            if lawyer_profile.availability == LawyerAvailability.ON_LEAVE:
-                                lawyer_profile.availability = LawyerAvailability.AVAILABLE
-
+            async with AsyncSessionLocal() as session:
+                if await seed_presentation_accounts(session):
                     await session.commit()
-                logger.info("Presentation demo accounts verified/seeded.")
         except Exception as seed_err:
             logger.warning(f"Presentation demo seeding note: {seed_err}")
 

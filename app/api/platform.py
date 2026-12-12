@@ -47,6 +47,10 @@ async def get_system_status(db: AsyncSession = Depends(get_db)):
     return {
         "instant_judge_mode": instant_judge_mode,
         "judge_lawyer_name": judge_lawyer_name or "Advocate Tanvir Ahmed",
+        # Server-side presentation switch only (env/config) — the frontend
+        # button can never enable this itself. When False, instant demo entry
+        # is OFF and demo accounts use their real passwords (when seeded).
+        "demo_login_available": bool(settings.demo_login_enabled),
     }
 
 
