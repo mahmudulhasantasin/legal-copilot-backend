@@ -28,4 +28,6 @@ jobs:
           ENVIRONMENT: development
           SECRET_KEY: ci-test-secret-key-not-for-production
           DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/test
+          QDRANT_URL: http://localhost:6333
+          QDRANT_API_KEY: ci-test-qdrant-key
         run: pytest -q
