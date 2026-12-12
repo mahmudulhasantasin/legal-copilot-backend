@@ -1100,7 +1100,7 @@ async def demo_login(payload: DemoLoginRequest, request: Request = None, db: Asy
                     tin_no="582910482912",
                     status=EnterpriseStatus.ACTIVE,
                     credit_balance=5000,
-                    referral_code="GP-LEGAL-2026",
+                    referral_code="GP-LEGAL-26",
                 )
                 db.add(ent)
                 await db.flush()
@@ -1142,7 +1142,7 @@ async def demo_login(payload: DemoLoginRequest, request: Request = None, db: Asy
                     domain="grameenphone.com",
                     status=EnterpriseStatus.ACTIVE,
                     credit_balance=5000,
-                    referral_code="GP-LEGAL-2026",
+                    referral_code="GP-LEGAL-26",
                 )
                 db.add(ent)
                 await db.flush()

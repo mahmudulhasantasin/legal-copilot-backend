@@ -67,6 +67,12 @@ async def test_seed_creates_real_password_demo_accounts(async_db):
     assert verify_password("DemoPass-2026!", ent_admin.hashed_password)
     assert ent_admin.enterprise_id is not None
 
+    from app.models.playbook import Enterprise
+
+    ent = await async_db.get(Enterprise, ent_admin.enterprise_id)
+    assert ent is not None
+    assert len(ent.referral_code) <= 12  # enterprises.referral_code is String(12) on Postgres
+
     admin = await async_db.scalar(
         select(User).where(User.email == "superadmin@contractmind.ai")
     )

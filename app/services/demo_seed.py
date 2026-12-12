@@ -133,32 +133,39 @@ async def seed_presentation_accounts(db: AsyncSession) -> bool:
         )
         await _ensure_demo_lawyer_profile(db, lawyer_user)
 
-        ent = await db.scalar(
-            select(Enterprise).where(Enterprise.name == "Grameenphone Ltd (Demo)")
-        )
-        if not ent:
-            ent = Enterprise(
-                name="Grameenphone Ltd (Demo)",
-                domain="grameenphone.com",
-                company_type="Public Limited",
-                registration_no="C-148920/2021",
-                tin_no="582910482912",
-                status=EnterpriseStatus.ACTIVE,
-                credit_balance=5000,
-                referral_code="GP-LEGAL-2026",
-            )
-            db.add(ent)
-            await db.flush()
-        await _upsert_user(
-            db,
-            email="legal.director@grameenphone.com",
-            full_name="Kazi Farhan (Demo Enterprise Admin)",
-            role=UserRole.ENTERPRISE_ADMIN,
-            tier=SubscriptionTier.ENTERPRISE,
-            credit_balance=0,
-            hashed_password=demo_hash,
-            enterprise_id=ent.id,
-        )
+        # Enterprise seeding is isolated in a savepoint: a failure here (e.g. a
+        # column-length surprise on the live schema) must NOT roll back the
+        # admin/general/lawyer accounts seeded above.
+        try:
+            async with db.begin_nested():
+                ent = await db.scalar(
+                    select(Enterprise).where(Enterprise.name == "Grameenphone Ltd (Demo)")
+                )
+                if not ent:
+                    ent = Enterprise(
+                        name="Grameenphone Ltd (Demo)",
+                        domain="grameenphone.com",
+                        company_type="Public Limited",
+                        registration_no="C-148920/2021",
+                        tin_no="582910482912",
+                        status=EnterpriseStatus.ACTIVE,
+                        credit_balance=5000,
+                        referral_code="GP-LEGAL-26",  # enterprises.referral_code is String(12)
+                    )
+                    db.add(ent)
+                    await db.flush()
+                await _upsert_user(
+                    db,
+                    email="legal.director@grameenphone.com",
+                    full_name="Kazi Farhan (Demo Enterprise Admin)",
+                    role=UserRole.ENTERPRISE_ADMIN,
+                    tier=SubscriptionTier.ENTERPRISE,
+                    credit_balance=0,
+                    hashed_password=demo_hash,
+                    enterprise_id=ent.id,
+                )
+        except Exception as ent_err:
+            logger.warning(f"Demo enterprise seeding skipped (other accounts unaffected): {ent_err}")
 
     if settings.demo_login_enabled:
         # Guarantee the fixed demo-lawyer target exists even before the first
