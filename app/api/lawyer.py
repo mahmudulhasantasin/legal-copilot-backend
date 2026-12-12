@@ -384,10 +384,9 @@ async def upload_lawyer_proof(
     SUPABASE_KEY = getattr(settings, "SUPABASE_SERVICE_KEY", "")
     BUCKET_NAME = "contracts"
 
-    if not SUPABASE_URL or not SUPABASE_KEY:
-        raise HTTPException(500, "Storage not configured")
-
-    # SEC-INJ-01: strict extension whitelist + magic-byte content check
+    # SEC-INJ-01: strict extension whitelist + magic-byte content check.
+    # Input validation runs BEFORE the storage-config check so untrusted files are
+    # always rejected with 400 regardless of whether storage is configured.
     ALLOWED_PROOF_TYPES = [".pdf", ".jpg", ".jpeg", ".png"]
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_PROOF_TYPES:
@@ -401,6 +400,9 @@ async def upload_lawyer_proof(
         empty_detail="The uploaded proof file is empty.",
         mismatch_detail="File content does not match its extension. Upload rejected.",
     )
+
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        raise HTTPException(500, "Storage not configured")
     
     # Save as: proof/lawyer_{id}_{uuid}.ext
     safe_name = f"proof/lawyer_{lawyer.id}_{uuid.uuid4().hex[:8]}{ext}"

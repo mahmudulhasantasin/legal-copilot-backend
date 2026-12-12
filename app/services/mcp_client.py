@@ -33,6 +33,12 @@ async def call_local_mcp_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "app.services.mcp_server"],
+        # Inherit the FULL parent environment. The SDK's default (env=None) launches the
+        # child with a minimal env (PATH/HOME only), so config like QDRANT_URL never
+        # reaches the subprocess and app.services.mcp_server crashes at import on
+        # machines without a local .env (e.g. CI). This is our own in-process server,
+        # not a third-party one, so sharing the environment is safe.
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     )
     async with stdio_client(params) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:
