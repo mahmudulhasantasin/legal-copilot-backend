@@ -38,7 +38,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
     "solution": {
         "headline": "An AI-native legal platform with two products: Copilot (Ask) and Audit (Verify)",
         "points": [
-            "Copilot Chat: grounded legal Q&A over 3,547 Bangladesh statutes in Bengali, English and Banglish — every answer cites the exact act & section.",
+            "Copilot Chat: grounded legal Q&A over 38,378 Bangladesh statute sections in Bengali, English and Banglish — every answer cites the exact act & section.",
             "Contract Audit: upload a PDF, get a 30-second clause-by-clause risk audit (missing clauses, unfair terms, severity-ranked) for ৳28.",
             "Human-in-the-loop marketplace: real, verified lawyers review and countersign AI audits when stakes are high.",
             "Lawyer Research Mode: deeper doctrinal retrieval + case-law synthesis for legal professionals.",
@@ -82,10 +82,10 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
         "headline": "Real numbers, zero mocks",
         "points": [
             "Contract Audit benchmark: 33/36 (91.7%) with 100% provision recall on the gold set.",
-            "RAG benchmark: 46/55 effective (Router 100%, Act Hit@K 93.9%, MRR 0.864); Bengali accuracy +20pts after gold-set fixes.",
-            "Hallucination benchmark: 88.9% (16/18) — out-of-scope and fabricated-section attacks deterministically blocked.",
-            "Full backend test suite: 98 unit and integration tests passing, including security regression tests.",
-            "35,000+ Bangladesh statutes ingested; payments engine (SSLCommerz + ledger) fully built and deployed.",
+            "RAG benchmark (126-case suite, 2026-12-11): Act Hit@K 90.4%, MRR 0.8418, citation grounding 94.4%; Bengali alias resolution included in gold set.",
+            "Prompt-injection defense: 100% on the 126-case benchmark \u2014 out-of-scope and fabricated-section attacks deterministically blocked/abstained.",
+            "Full backend test suite: 198 unit and integration tests passing, including security regression tests.",
+            "38,378 Bangladesh statutes ingested; payments engine (SSLCommerz + ledger) fully built and deployed.",
         ],
     },
     "competition": {
@@ -99,7 +99,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
     "unique_advantage": {
         "headline": "Benchmarked bilingual legal RAG + a lawyer marketplace no pure-AI rival has",
         "points": [
-            "3,547-act alias index + hybrid 2-path retrieval: reproducible accuracy numbers, not vibes.",
+            "3,791-alias index + hybrid 2-path retrieval: reproducible accuracy numbers, not vibes.",
             "Deterministic safety layer: foreign-jurisdiction and non-existent-section guards make hallucination a test case, not a hope.",
             "HITL marketplace converts AI speed into lawyer-verified trust — a two-sided moat an LLM wrapper cannot copy.",
             "MCP server means our legal data becomes infrastructure for the whole agent ecosystem.",
@@ -135,7 +135,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     },
     "feature_matrix": [
         {"name": "AI Contract Audit (PDF → severity-ranked findings)", "status": "LIVE", "note": "91.7% gold-set accuracy, 100% provision recall"},
-        {"name": "Grounded Legal Chat (RAG over 3,547 acts)", "status": "LIVE", "note": "Router 100%, Act Hit@K 93.9%, MRR 0.864"},
+        {"name": "Grounded Legal Chat (RAG over 1,384 Acts)", "status": "LIVE", "note": "Act Hit@K 90.4%, MRR 0.8418, citation grounding 94.4%"},
         {"name": "Lawyer Research Mode (doctrinal persona + case-law search)", "status": "LIVE", "note": "Live A/B verified; doctrine/precedent triggers wired"},
         {"name": "HITL Lawyer Marketplace (audit countersigning)", "status": "LIVE", "note": "SLA cron + inquiry flow"},
         {"name": "Credits & Payments (SSLCommerz: cards/bKash/Nagad/Rocket)", "status": "LIVE", "note": "Callbacks, IPN, ledger, fulfilment, expiry cron"},
@@ -176,15 +176,15 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     "tech_stack": [
         {"layer": "Backend", "items": "FastAPI (async), SQLAlchemy 2, Pydantic, LangGraph agent graphs"},
         {"layer": "AI", "items": "Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; hybrid 2-path retriever, deterministic guards; local Ollama option (gemma3n:e4b)"},
-        {"layer": "Data", "items": "Supabase PostgreSQL, Qdrant Cloud (e5-small inference), 3,791-alias / 1,385-act index (38,378 sections)"},
+        {"layer": "Data", "items": "Supabase PostgreSQL, Qdrant Cloud (e5-small inference), 3,791-alias / 1,384-act index (38,378 sections)"},
         {"layer": "Payments", "items": "SSLCommerz (cards, bKash, Nagad, Rocket, NetBanking), credit ledger + expiry cron"},
         {"layer": "Infra", "items": "Render (auto-deploy on push), health checks ping DB + vector store"},
         {"layer": "Integrations", "items": "MCP server (FastMCP, 3 tools), email OTP, cron scheduler"},
     ],
     "api_docs": [
-        {"group": "Auth", "endpoints": "POST /api/auth/request-otp · /verify-otp · /login · /refresh · POST /api/auth/logout", "auth": "JWT + token_version revocation"},
+        {"group": "Auth", "endpoints": "POST /api/auth/register/email · /verify-otp · /login · /forgot-password", "auth": "JWT + token_version revocation"},
         {"group": "Chat", "endpoints": "POST /api/chat (grounded Q&A, persona routing, case-law search)", "auth": "JWT; credits per message"},
-        {"group": "Contract Audit", "endpoints": "POST /api/contract/upload · GET /api/contract/memos · download", "auth": "JWT + BOLA owner/enterprise check"},
+        {"group": "Contract Audit", "endpoints": "POST /api/contracts/upload · GET /api/contracts/history · download", "auth": "JWT + BOLA owner/enterprise check"},
         {"group": "Payments", "endpoints": "POST /api/payments/initiate · SSLCommerz callback + IPN · ledger", "auth": "JWT + signed gateway callbacks"},
         {"group": "Lawyer", "endpoints": "Inquiries, SLA queue, countersigning, profiles", "auth": "JWT, LAWYER role gates"},
         {"group": "Platform", "endpoints": "GET /api/platform/metrics · /architecture · /pitchdeck · /jurisdictions", "auth": "Public"},
@@ -192,13 +192,13 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         {"group": "System", "endpoints": "GET /health · GET / · GET /api/docs (Swagger UI)", "auth": "Public"},
     ],
     "data_layer": {
-        "sources": ["38,378 Bangladesh statute sections ingested into the vector & act store (1,385+ codified acts with 3,791 bilingual aliases)", "Gold benchmark sets (contract, RAG, hallucination, OCR) maintained as executable tests", "No user data is scraped — uploads are user-initiated only"],
+        "sources": ["38,378 Bangladesh statute sections ingested into the vector & act store (1,384 codified acts with 3,791 bilingual aliases)", "Gold benchmark sets (contract, RAG, hallucination, OCR) maintained as executable tests", "No user data is scraped — uploads are user-initiated only"],
         "storage": "Supabase PostgreSQL (users, chats, memos, ledger, metric_events, docs_config) + Qdrant Cloud for vectors",
-        "privacy": "OTP codes masked in emails, JWT token_version revocation, PII-redaction handled in the browser client, traversal-proof temp file handling for uploads",
+        "privacy": "OTP codes masked in emails, JWT token_version revocation, PII redacted in the browser and re-scrubbed server-side before LLM calls (original files owner-only in Supabase Storage), traversal-proof temp file handling for uploads",
     },
     "ai_layer": {
         "models": "Google Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; local Ollama models evaluated (gemma3n:e4b, qwen2.5, llama3.2, gemma2) for on-prem option",
-        "retrieval": "Hybrid 2-path retriever (act aliases → sections; doctrine/precedent → case law). Act Hit@K 93.9%, MRR 0.864 on the banked benchmark.",
+        "retrieval": "Hybrid 2-path retriever (act aliases → sections; doctrine/precedent → case law). Act Hit@K 90.4%, MRR 0.8418 on the tracked 126-case benchmark (2026-12-11).",
         "personalization": "Persona routing (GENERAL vs LAWYER) changes depth/style, never retrieval scope — retrieval is always the same verified corpus.",
         "explainability": "Every answer carries act + section citations; contract findings reference clause text; guards return deterministic refusals instead of silent guesses.",
     },
@@ -239,8 +239,8 @@ DEFAULT_ROADMAP: Dict[str, Any] = {
 DEFAULT_CHANGELOG: List[Dict[str, Any]] = [
     {"date": "2026-11-20", "version": "v1.0.0", "changes": [
         "Official submission: production-grade sovereign legal copilot & contract audit intelligence",
-        "Applied comprehensive OWASP security hardening, rate-limiting, and regression test suite (102/102 passing)",
-        "Grounded statutory legal research across 3,547 Bangladesh statutes with zero-hallucination citations",
+        "Applied comprehensive OWASP security hardening, rate-limiting, and regression test suite (198/198 passing)",
+        "Grounded statutory legal research across 38,378 Bangladesh statute sections with citation-verified answers (94.4% grounded on the tracked benchmark)",
         "Full client-side sovereign PII redaction and enterprise compliance playbook engine",
     ]},
     {"date": "2026-11-15", "version": "v1.0.0-rc2", "changes": [

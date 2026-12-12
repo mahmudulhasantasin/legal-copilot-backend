@@ -77,7 +77,7 @@ graph TD
 
     Waterfall --> Output["Grounded Citations\n(bdlaws.minlaw.gov.bd gazette URLs)"]
 
-    HITL --> Supabase[("Supabase PostgreSQL\n(PgBouncer, App-Level RBAC)")]
+    HITL --> Supabase[("Supabase PostgreSQL\n(App-Level RBAC)")]
     Ledger --> Supabase
     Ledger --> SSLCommerz["SSLCommerz Payment Gateway\n(bKash / Nagad / Visa / Mastercard)"]
 ```
@@ -149,7 +149,7 @@ erDiagram
 ## ⚡ Core AI & Engineering Engines
 
 ### 1. Dual-Path Statutory RAG Engine & Anti-Repeal Guardrail
-- **Statutory Corpus**: 38,378 legislative sections indexed across 1,385+ codified Acts (3,791 bilingual aliases in `act_aliases.json`, 1,689 acts in `bdlaws_index.json`) from the official legislative gazettes ([bdlaws.minlaw.gov.bd](http://bdlaws.minlaw.gov.bd)). Note: The full merged corpus (`data/laws/all_bangladesh_laws.json`) is gitignored due to size and hosted live in Qdrant Cloud (`bd_laws_e5_small`), while 142 individual Act JSONs (5,298 sections) plus `scripts/scrape_bdlaws_act.py` and `scripts/reingest_small.py` are tracked in Git for full reproducibility.
+- **Statutory Corpus**: 38,378 legislative sections indexed across 1,384 Acts (3,791 bilingual aliases in `act_aliases.json`) from the official legislative gazettes ([bdlaws.minlaw.gov.bd](http://bdlaws.minlaw.gov.bd)). Note: The full merged corpus (`data/laws/all_bangladesh_laws.json`) is gitignored due to size and hosted live in Qdrant Cloud (`bd_laws_e5_small`), while 142 individual Act JSONs (5,298 sections) plus `scripts/scrape_bdlaws_act.py` and `scripts/reingest_small.py` are tracked in Git for full reproducibility.
 - **Dual-Path Fusion**:
   - **Path A (Deterministic Alias Scroll)**: Matches colloquial and Bengali names (e.g. *পেনাল কোড*, *শ্রম আইন*) to canonical gazette IDs using an in-memory dictionary (`act_aliases.json`).
   - **Path B (Dense Vector Similarity)**: Qdrant Cloud semantic search using `multilingual-e5-small` (384 dimensions) embeddings merged with Path A targeted section scroll.
@@ -169,7 +169,7 @@ Multi-Agent Risk Evaluator -> Missing Mandatory Provision Detector -> Stamp Duty
 ContractMemo Storage -> Redlined DOCX Diff Generation
 ```
 - **AST Clause Segmentation**: Grammatical regex and AST parser categorizing clauses into 8 distinct legal domains (Governing Law, Termination, Non-Compete, Indemnity, Intellectual Property, Dispute Resolution, Confidentiality, Compensation).
-- **Sub-Minute Processing**: Benchmarked at **35.4s p50** for contract audits (**10.4s p50** overall across all suites).
+- **Sub-Minute Processing**: Benchmarked at **35.4s p50** for contract audits (**10.4s p50** overall across all suites; contract p95 75s in the tracked report).
 - **Accuracy Benchmarks** (`scripts/benchmark/reports/latest_summary.md`): Achieves **73.8% overall pass rate (93/126)** across RAG, Contract, Hallucination & OCR suites — including **77.8% contract audit pass rate (28/36)**, **100% domain accuracy**, **91.7% overall risk accuracy**, and **100% playbook detection**.
 - **Missing Mandatory Clause Detection**: Flags statutory violations such as missing 120-day termination severance under § 26 of the Bangladesh Labour Act 2006.
 - **Stamp Duty Advisory**: Provides statutory stamp duty guidance referencing the **Stamp Act 1899**.
@@ -178,7 +178,8 @@ ContractMemo Storage -> Redlined DOCX Diff Generation
 The platform uses a resilient fallback chain implemented via `CustomFallbackLLM`:
 1. **Tier 1 (Primary)**: Google Gemini waterfall (`gemini-3.5-flash-lite` → `gemini-3-flash-preview` → `gemini-3.1-flash-lite`) — ultra-low latency, 1M context window, high statutory reasoning.
 2. **Tier 2 (OpenRouter Fallback)**: OpenRouter (`meta/muse-ember-1.1:free` / configurable `OPENROUTER_MODEL`) via OpenAI-compatible endpoint.
-3. **Tier 3 (Edge Fallback)**: Groq (`qwen/qwen3.8-27b`) with output token management under the 1000 OTPM rate limit.
+3. **Tier 3 (Groq Fallback)**: Groq (`qwen/qwen3.8-27b`) with output token management under the 1000 OTPM rate limit.
+4. **Tier 4 (Last-Resort)**: Z.AI / GLM (`glm-4.5-flash`, thinking disabled by default) — reachable only if every tier above fails.
 
 ### 4. Human-in-the-Loop (HITL) Advocate Marketplace Engine
 - **Bar Council Authentication**: Advocate accounts require Bar Council license verification.
@@ -327,6 +328,11 @@ A rigorous full-system security evaluation was conducted across the backend code
 | `BACKEND_PUBLIC_URL` | Yes | `http://localhost:7860` | Publicly reachable backend URL for callbacks |
 | `FRONTEND_URL` | Yes | `http://localhost:3000` | Frontend application origin for redirects |
 | `MCP_SERVER_URL` | No | `https://bd-legal-mcp-server-z1ea.onrender.com/mcp` | FastMCP streamable HTTP endpoint |
+| `ENABLE_DEMO_LOGIN` | No | `false` | Server-side instant-demo switch (presentation deployments only; OFF = password-only). Admin is never instant-issued |
+| `DEMO_PASSWORD` | No | `—` | When set, seeds demo accounts (general/lawyer/enterprise) with this real password at startup |
+| `DEMO_ACCESS_CODE` | No | `—` | Optional extra gate for instant demo entry (judges arrive via `?demo_code=` pack link) |
+| `ADMIN_DEMO_PASSWORD` | No | `—` | Seeds/rotates the credential-only judge-admin account at startup. Never commit a value |
+| `INSTANT_JUDGE_MODE` | No | `false` | Deterministic routing to the fixed demo lawyer (presentation deployments; OR-combined with the DB admin toggle) |
 
 ---
 
@@ -398,14 +404,14 @@ This repository is configured for native **Render Docker Web Services**:
 The test suite covers security mitigations, OCR policies, LLM fallback chains, and financial transaction integrity:
 
 ```bash
-# Run complete test suite (99 test cases)
+# Run complete test suite (198 test cases)
 pytest -v
 
 # Run security regression tests specifically
 pytest tests/test_security_fixes.py -v
 ```
 
-**Results**: `183 passed, 0 failed` (`pip install -r requirements-dev.txt` installs `pytest`, `pytest-asyncio`, and `aiosqlite` for running the suite locally or in CI).
+**Results**: `198 passed, 0 failed` (`pip install -r requirements-dev.txt` installs `pytest`, `pytest-asyncio`, and `aiosqlite` for running the suite locally or in CI). The suite includes PII-scrubbing parity tests (frontend/backend patterns) and demo-login security tests (access-code gating, admin never demo-issued, seeded real demo passwords).
 
 ---
 

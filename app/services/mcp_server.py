@@ -339,8 +339,8 @@ UNFILTERED_FALLBACK_SCORE = 0.42
 
 @mcp.tool()
 async def search_statutes(query: str, act_name: str = "", max_results: int = 5) -> List[Dict[str, Any]]:
-    """Semantic search across the verified Bangladesh statute corpus (35,000+ sections,
-    1,200+ acts from bdlaws.minlaw.gov.bd). Finds relevant sections by MEANING, not just
+    """Semantic search across the verified Bangladesh statute corpus (38,378 sections,
+    1,384 acts from bdlaws.minlaw.gov.bd). Finds relevant sections by MEANING, not just
     section numbers. Optionally restrict to one act via act_name."""
     if not query or not query.strip():
         return []

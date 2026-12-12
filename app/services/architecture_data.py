@@ -88,14 +88,14 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
         "runtime": "FastAPI + LangGraph + Gemini 3.5 Flash Lite & Groq",
         "tagline": "LangGraph Multi-Node State Machine with Hybrid Qdrant Vector Retrieval & Verifier Guard",
         "design_pattern": "Stateful Autonomous Router + Guarded Context Synthesis",
-        "endpoint": "POST /api/chat/query · SSE /api/chat/stream",
+        "endpoint": "POST /api/chat/query · SSE /api/chat/query-stream",
         "metrics": {
             "latency": "1.2s - 2.8s",
-            "corpus_size": "38,378 Codified Sections (1,385+ Acts · 3,791 Aliases)",
-            "primary_model": "Google Gemini 3.5 Flash Lite",
-            "fallback_model": "OpenRouter (Muse) → Groq Qwen 3.8 27B",
+            "corpus_size": "38,378 Codified Sections (1,384 Acts · 3,791 Aliases)",
+            "primary_model": "Google Gemini 3-tier (3.5 Flash Lite, 3 Flash Preview, 3.1 Flash Lite)",
+            "fallback_model": "OpenRouter (Muse Spark) → Groq Qwen 3.8 27B → ZAI GLM-4.5 (last resort)",
             "stages_count": 6,
-            "accuracy_score": "91.7% Precision (Hit@K 93.9%)",
+            "accuracy_score": "94.4% Citation Grounding (Hit@K 90.4%)",
             "supported_formats": "Bengali, Banglish & English Queries",
             "verification_method": "Deterministic Gazette Citation Cross-Check"
         },
@@ -103,9 +103,9 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
         "nodes": [
             {
                 "id": "chat_ui",
-                "label": "Next.js 15 Client",
+                "label": "Next.js 16 Client",
                 "layer": "01. Presentation",
-                "tech": "Next.js 15, Tailwind, Web Streams",
+                "tech": "Next.js 16, Tailwind, Web Streams",
                 "role": "Client sovereign PII redaction and live token streaming",
                 "status": "LIVE",
                 "service_module": "frontend/src/app/copilot/page.tsx",
@@ -113,7 +113,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "outputs": ["Scrubbed Prompt", "JWT Authorization Bearer Header"],
                 "description": "Performs in-browser memory scrubbing of BD Phone (+8801[3-9]), NID (10/13/17 digits), and Bank Accounts before network transmission. Consumes real-time SSE stream with markdown and statutory chips.",
                 "communication": ["FastAPI Gateway via HTTPS / SSE"],
-                "code_snippet": "const scrubbed = redactClientPII(rawPrompt);\nconst eventSource = new EventSource(`/api/chat/stream?session=${id}`);"
+                "code_snippet": "const scrubbed = redactClientPII(rawPrompt);\nconst eventSource = new EventSource(`/api/chat/query-stream?session=${id}`);"
             },
             {
                 "id": "chat_gateway",
@@ -148,12 +148,12 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "label": "Dual-Path Hybrid Retriever",
                 "layer": "04. Hybrid Retrieval",
                 "tech": "Qdrant Cloud, e5-small, FastMCP",
-                "role": "Dense statutory embedding search + 3,791-Alias / 1,385-Act exact lookup",
+                "role": "Dense statutory embedding search + 3,791-Alias / 1,384-Act exact lookup",
                 "status": "LIVE",
                 "service_module": "app/services/retriever.py & app/services/query_analyzer.py",
                 "inputs": ["Normalized Legal Query", "Act Alias Dictionary"],
                 "outputs": ["Top-K Statutory Chunks", "Official Gazette Metadata", "Case-law Precedents"],
-                "description": "Path A executes exact dictionary match on 1,385+ Bangladesh Acts (3,791 bilingual aliases) and sections. Path B runs dense cosine similarity across 38,378 vector chunks (threshold 0.78). Conditionally calls FastMCP if case-law is required.",
+                "description": "Path A executes exact dictionary match on 1,384 Bangladesh Acts (3,791 bilingual aliases) and sections. Path B runs dense cosine similarity across 38,378 vector chunks (threshold 0.78). Conditionally calls FastMCP if case-law is required.",
                 "communication": ["Qdrant Cloud", "MCP Precedent Server", "LLM Reasoner"],
                 "code_snippet": "docs = await hybrid_retriever.aretrieve(query, top_k=5)\nif state['needs_case_law']: docs += await call_mcp_search(query)"
             },
@@ -187,7 +187,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
             }
         ],
         "connections": [
-            {"from_node": "chat_ui", "to_node": "chat_gateway", "label": "HTTPS POST /api/chat/stream", "flow_type": "primary", "data_payload": "Redacted Query + JWT Bearer"},
+            {"from_node": "chat_ui", "to_node": "chat_gateway", "label": "HTTPS POST /api/chat/query-stream", "flow_type": "primary", "data_payload": "Redacted Query + JWT Bearer"},
             {"from_node": "chat_gateway", "to_node": "chat_router", "label": "Invoke qa_graph Workflow", "flow_type": "primary", "data_payload": "QAState Context"},
             {"from_node": "chat_router", "to_node": "chat_retriever", "label": "Dispatched for Retrieval", "flow_type": "primary", "data_payload": "Normalized Act Hints & Sections"},
             {"from_node": "chat_retriever", "to_node": "chat_llm", "label": "Context Chunks Injected", "flow_type": "primary", "data_payload": "Retrieved bdlaws Gazette Chunks"},
@@ -199,7 +199,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "step": 1,
                 "stage": "Client Sovereign Redaction",
                 "component_id": "chat_ui",
-                "component_name": "Next.js 15 PII Redactor",
+                "component_name": "Next.js 16 PII Redactor",
                 "service_module": "frontend/src/app/copilot/page.tsx",
                 "operation": "In-memory Regex scrubbing of BD Phone, NID, and financial identifiers prior to HTTPS transit.",
                 "input_data": "Raw user query containing possible personal or corporate identifiers.",
@@ -240,7 +240,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "component_id": "chat_retriever",
                 "component_name": "hybrid_retriever & vector_store",
                 "service_module": "app/services/retriever.py & app/services/query_analyzer.py",
-                "operation": "Scans 3,547 Act Aliases for exact matches; queries Qdrant with e5-small embeddings (cosine threshold 0.78).",
+                "operation": "Scans 3,791 Act Aliases for exact matches; queries Qdrant with e5-small embeddings (cosine threshold 0.78).",
                 "input_data": "Analyzed query, recognized statutory aliases, section numbers.",
                 "output_data": "Ranked array of authentic statutory chunks with act_norm and section_norm metadata.",
                 "validation_check": "Non-existent provision guard injected if cited section does not exist in official gazettes.",
@@ -269,7 +269,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "operation": "Deterministic validator confirms every cited section exists in the official code, appending bdlaws links.",
                 "input_data": "LLM draft response with cited_sections array.",
                 "output_data": "Streamed Server-Sent Events (SSE) packets delivered to sovereign client UI.",
-                "validation_check": "100% citation accuracy; phantom sections stripped or flagged before display.",
+                "validation_check": "94.4% citation grounding on the tracked benchmark; unverified/phantom sections stripped or flagged before display.",
                 "next_stage": "Delivery Complete (Session State Persisted)",
                 "code_reference": "yield f'data: {json.dumps({\"chunk\": token, \"verified\": is_valid})}\\n\\n'"
             }
@@ -285,12 +285,12 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
         "runtime": "FastAPI + AST Clause Segmenter + LangGraph Map-Reduce",
         "tagline": "Hierarchical Clause Parsing, Missing Provision Gap Detection & Verbatim Quote Grounding",
         "design_pattern": "Multi-Stage Map-Reduce Pipeline with Verbatim Quote Grounding",
-        "endpoint": "POST /api/contract/upload · GET /api/contract/memos/{id}",
+        "endpoint": "POST /api/contracts/upload · GET /api/contracts/{id}",
         "metrics": {
             "latency": "18s - 32s (15-page agreement)",
             "corpus_size": "100% Verbatim Clause Coverage (AST)",
-            "primary_model": "Google Gemini 3.5 Flash Lite (3-Tier Waterfall)",
-            "fallback_model": "Groq Qwen 2.5 27B Chunked Fallback",
+            "primary_model": "Google Gemini 3-tier waterfall (3.5 Flash Lite, 3 Flash Preview, 3.1 Flash Lite)",
+            "fallback_model": "Groq Qwen 3.8 27B Chunked Fallback",
             "stages_count": 7,
             "accuracy_score": "91.7% Gold-Standard Contract Benchmark",
             "supported_formats": "PDF, DOCX, TXT (up to 100K chars)",
@@ -455,7 +455,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "operation": "Queries Qdrant with dense vectors filtered by domain enactments (Contract Act 1872, Rent Control 1991, Labor Act 2006).",
                 "input_data": "Classified domain, playbook rule definitions.",
                 "output_data": "Relevant bdlaws statutory chunks and penalty thresholds.",
-                "validation_check": "Act normalization match against 3,547 Bangladesh Acts.",
+                "validation_check": "Act normalization match against 1,384 Bangladesh Acts.",
                 "next_stage": "Perspective-Aware LLM Risk Analysis",
                 "code_reference": "statute_state = await retrieve_statutes_node({'domain': domain})"
             },
@@ -515,7 +515,7 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
             "latency": "3-Hour Timed Acceptance Window",
             "corpus_size": "Weighted Match Scoring (W_SPEC 40%, W_LOAD 35%, W_REP 15%)",
             "primary_model": "Supreme Court & High Court Advocates Pool",
-            "fallback_model": "Instant Judge Mode (Advocate Tanvir Ahmed)",
+            "fallback_model": "Demo-lawyer routing (seeded demo account)",
             "stages_count": 5,
             "accuracy_score": "100% Cryptographic Audit Trail",
             "supported_formats": "Audit Review, Redline Countersigning",
@@ -675,18 +675,18 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
         "title": "Bangladesh-Legal-MCP (FastMCP Server)",
         "short_title": "FastMCP Tools & Search",
         "icon": "⚡",
-        "version": "v2.1.0",
+        "version": "MCP SDK 1.30",
         "runtime": "FastMCP + Stateless HTTP + Qdrant Cloud (bd_laws_e5_small) + Tavily",
         "tagline": "8 Production Legal Tools, Dynamic Resources & Prompts over Proxy-Safe Stateless HTTP",
         "design_pattern": "Standardized MCP Tool Boundary with DNS Rebinding Protection & Anti-Repeal Shield",
         "endpoint": "https://bd-legal-mcp-server-z1ea.onrender.com (POST /mcp · GET /health)",
         "metrics": {
             "latency": "280ms (Statute) · 1.4s (Case Law)",
-            "corpus_size": "35,000+ Sections (8 Tools · 2 Resources · 2 Prompts)",
+            "corpus_size": "38,378 Sections (8 Tools · 2 Resources · 2 Prompts)",
             "primary_model": "intfloat/multilingual-e5-small + Qdrant Cloud Scroll",
             "fallback_model": "Tavily Tier-1 Gov + DDGS Region Fallback",
             "stages_count": 6,
-            "accuracy_score": "100% Gazette Grounded (0% Phantom Citations)",
+            "accuracy_score": "94.4% Gazette Grounded (tracked benchmark)",
             "supported_formats": "Cursor IDE, Claude Desktop, LangChain, OpenAI Swarm",
             "verification_method": "Anti-Repeal Shield ([রহিত] Check) + Gazette Matcher"
         },
@@ -737,9 +737,9 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "service_module": "legal_mcp_server: search_statutes & get_statute_by_section",
                 "inputs": ["Semantic query, optional act_name filter, exact section number"],
                 "outputs": ["Ranked statute chunks with similarity scores, verbatim gazette text, table of contents"],
-                "description": "Performs semantic dense search across 38,378 sections (1,385+ acts from bdlaws.minlaw.gov.bd) with e5-small embeddings (query: prefix, min score 0.36, unfiltered fallback 0.42). Also provides verbatim exact section scrolling and act table of contents.",
+                "description": "Performs semantic dense search across 38,378 sections (1,384 acts from bdlaws.minlaw.gov.bd) with e5-small embeddings (query: prefix, min score 0.36, unfiltered fallback 0.42). Also provides verbatim exact section scrolling and act table of contents.",
                 "communication": ["Qdrant Cloud Vector DB (bd_laws_e5_small)", "Act Normalizer"],
-                "code_snippet": "@mcp.tool()\nasync def search_statutes(query: str, act_name: str = '', max_results: int = 5):\n    # Semantic e5-small search over 35,000+ sections\n@mcp.tool()\ndef get_statute_by_section(act_name: str, section_number: str):\n    # Exact verbatim text scroll from Qdrant\n@mcp.tool()\ndef list_act_sections(act_name: str, limit: int = 60):\n    # Act table of contents in numerical order"
+                "code_snippet": "@mcp.tool()\nasync def search_statutes(query: str, act_name: str = '', max_results: int = 5):\n    # Semantic e5-small search over 38,378 sections\n@mcp.tool()\ndef get_statute_by_section(act_name: str, section_number: str):\n    # Exact verbatim text scroll from Qdrant\n@mcp.tool()\ndef list_act_sections(act_name: str, limit: int = 60):\n    # Act table of contents in numerical order"
             },
             {
                 "id": "mcp_shield",
@@ -827,12 +827,12 @@ DEFAULT_ARCHITECTURE_SYSTEMS: Dict[str, Dict[str, Any]] = {
                 "component_id": "mcp_statute",
                 "component_name": "Statute Search & Scroll Engine",
                 "service_module": "legal_mcp_server: search_statutes & get_statute_by_section",
-                "operation": "Runs semantic dense search (search_statutes via e5-small, cosine score >= 0.36) or exact verbatim text scroll (get_statute_by_section) across 35,000+ sections.",
+                "operation": "Runs semantic dense search (search_statutes via e5-small, cosine score >= 0.36) or exact verbatim text scroll (get_statute_by_section) across 38,378 sections.",
                 "input_data": "Natural language query or act_name + section_number pair.",
                 "output_data": "Ranked statutory sections with similarity scores, verbatim gazette text, or act table of contents.",
                 "validation_check": "e5-small query: prefix; MIN_DENSE_SCORE >= 0.36; section_norm variant matching.",
                 "next_stage": "Anti-Repealed Citation Shield & Replacement Resolver",
-                "code_reference": '@mcp.tool()\nasync def search_statutes(query: str, act_name: str = "", max_results: int = 5):\n    # Dense e5-small retrieval across 35,000+ codified sections'
+                "code_reference": '@mcp.tool()\nasync def search_statutes(query: str, act_name: str = "", max_results: int = 5):\n    # Dense e5-small retrieval across 38,378 codified sections'
             },
             {
                 "step": 4,

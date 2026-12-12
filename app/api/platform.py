@@ -97,13 +97,13 @@ async def get_architecture():
             },
             {
                 "layer": "AI & Verification (Shared Core)",
-                "components": ["Groq (Llama-3.3) Primary", "Gemini 2.5 Fallback", "MCP Citation Verifier", "Hybrid Retriever"],
-                "description": "Generates responses. Cross-checks every statute against Qdrant + Live MCP Server to eliminate hallucinations."
+                "components": ["Gemini 3-tier Primary", "OpenRouter, Groq Qwen 3.8, ZAI GLM-4.5 Fallback", "MCP Citation Verifier", "Hybrid Retriever"],
+                "description": "Generates responses. Cross-checks every statute against Qdrant + Live MCP Server to verify citations and abstain on unverified claims."
             },
             {
                 "layer": "Data & Infrastructure",
                 "components": ["Supabase PostgreSQL", "Qdrant Vector DB", "Supabase Storage", "Render Cloud"],
-                "description": "Stores user data, 35,000+ Bangladesh statutes, and securely hosts PDF contracts."
+                "description": "Stores user data, 38,378 Bangladesh statutes, and securely hosts PDF contracts."
             }
         ],
         "agent_design_pattern": "Hybrid (Rules/Chains for Audit + Routing for Chat). We added autonomy only where safe."
@@ -162,7 +162,7 @@ async def get_jurisdictions():
                 "code": "bd",
                 "name": "Bangladesh",
                 "status": "Live",
-                "statutes_ingested": 35000,
+                "statutes_ingested": 38378,
                 "languages": ["Bengali", "English", "Banglish"],
                 "payment_gateway": "SSLCommerz"
             }
