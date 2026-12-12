@@ -11,6 +11,7 @@ from app.models.lawyer import LawyerProfile, LawyerStatus, LawyerAvailability
 from app.models.memo import ContractMemo, Contract, HITLStatus, OfferStatus, RiskLevel
 from app.models.user import User, UserRole
 from app.models.system_config import SystemConfig
+from app.config import settings
 from app.core.security import refund_credits
 from app.services.email_service import send_lawyer_offer_email
 
@@ -63,10 +64,14 @@ async def rank_lawyers_for_task(db: AsyncSession, memo: ContractMemo, limit: int
 
 async def generate_initial_offer(db: AsyncSession, memo: ContractMemo) -> bool:
     # ── Check if Instant Judge Mode (Hackathon Evaluation) is ON ──
+    # Effective mode = DB admin toggle OR INSTANT_JUDGE_MODE env (presentation
+    # deployments). When ON, routing is deterministic to the fixed demo lawyer
+    # so judges instantly see the offer land in that lawyer's real queue
+    # (standard matching below runs whenever it is OFF).
     try:
         sys_cfg = await db.scalar(select(SystemConfig).where(SystemConfig.id == 1))
-        if sys_cfg and sys_cfg.instant_judge_mode:
-            target_lawyer_id = sys_cfg.fixed_judge_lawyer_id
+        if (sys_cfg and sys_cfg.instant_judge_mode) or settings.INSTANT_JUDGE_MODE:
+            target_lawyer_id = sys_cfg.fixed_judge_lawyer_id if sys_cfg else None
             # If not explicitly set by admin, auto-resolve demo lawyer (Tanvir)
             if not target_lawyer_id:
                 demo_stmt = (

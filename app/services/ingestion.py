@@ -503,10 +503,29 @@ async def extract_text_from_file(
 # Sovereign PII Scrubbing Utility for Ingested Contracts & Documents
 # ---------------------------------------------------------------------------
 
+# Digit classes cover ASCII and Bengali digits (০-৯) so Bangla-typed numbers
+# are scrubbed too. Patterns are boundary-guarded so a longer digit run (e.g.
+# an 11-digit BD phone) is never partially eaten by a shorter pattern, and
+# order matters: financial/intl/BD-phone run before generic NID lengths.
+_DIGIT_CHARS = r"0-9\u09e6-\u09ef"
+_DIGIT = rf"[{_DIGIT_CHARS}]"
+_PHONE_DIGIT = r"[3-9\u09e9-\u09ef]"
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
-_BD_PHONE_RE = re.compile(r"(?:\+?880\s?1[3-9]\d{8}|01[3-9]\d{8})")
-_NID_RE = re.compile(r"\b((19\d{2}|20\d{2})\d{13}|\d{17}|\d{13}|\d{10})\b")
-_FINANCIAL_CARD_RE = re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b")
+_FINANCIAL_CARD_RE = re.compile(
+    rf"(?<![{_DIGIT_CHARS}])(?:{_DIGIT}{{4}}[-\s]?){{3}}{_DIGIT}{{4}}(?![{_DIGIT_CHARS}])"
+    rf"|(?<![{_DIGIT_CHARS}]){_DIGIT}{{16}}(?![{_DIGIT_CHARS}])"
+)
+_INTL_PHONE_RE = re.compile(
+    rf"\+\s?{_DIGIT}{{1,3}}(?:[\s-]?{_DIGIT}){{6,14}}(?![{_DIGIT_CHARS}])"
+)
+_BD_PHONE_RE = re.compile(
+    # 880- or 0-prefixed mobile: prefix digit(s), then "1", operator digit
+    # [3-9], then 8 subscriber digits with optional grouping separators.
+    rf"(?<![{_DIGIT_CHARS}])((?:\+?{_DIGIT}{{3}}|{_DIGIT})[\s-]?{_DIGIT}{_PHONE_DIGIT}(?:[\s-]?{_DIGIT}){{8}})(?![{_DIGIT_CHARS}])"
+)
+_NID_RE = re.compile(
+    rf"(?<![{_DIGIT_CHARS}])(?:{_DIGIT}{{17}}|{_DIGIT}{{13}}|{_DIGIT}{{10}})(?![{_DIGIT_CHARS}])"
+)
 
 KNOWN_CONTRACT_PARTIES = [
     "Nexus Technologies Ltd.",
@@ -559,9 +578,10 @@ def sanitize_pii(text: str) -> Tuple[str, dict]:
         return "[REDACTED_FINANCIAL]"
 
     scrubbed = _EMAIL_RE.sub(_replace_email, text)
+    scrubbed = _FINANCIAL_CARD_RE.sub(_replace_financial, scrubbed)
+    scrubbed = _INTL_PHONE_RE.sub(_replace_phone, scrubbed)
     scrubbed = _BD_PHONE_RE.sub(_replace_phone, scrubbed)
     scrubbed = _NID_RE.sub(_replace_nid, scrubbed)
-    scrubbed = _FINANCIAL_CARD_RE.sub(_replace_financial, scrubbed)
 
     for party in KNOWN_CONTRACT_PARTIES:
         if party in scrubbed:
@@ -630,9 +650,10 @@ def sanitize_pii_reversible(text: str) -> Tuple[str, dict, Dict[str, str]]:
         return _register("financials", val)
 
     scrubbed = _EMAIL_RE.sub(_replace_email, text)
+    scrubbed = _FINANCIAL_CARD_RE.sub(_replace_financial, scrubbed)
+    scrubbed = _INTL_PHONE_RE.sub(_replace_phone, scrubbed)
     scrubbed = _BD_PHONE_RE.sub(_replace_phone, scrubbed)
     scrubbed = _NID_RE.sub(_replace_nid, scrubbed)
-    scrubbed = _FINANCIAL_CARD_RE.sub(_replace_financial, scrubbed)
 
     for party in KNOWN_CONTRACT_PARTIES:
         if party in scrubbed:

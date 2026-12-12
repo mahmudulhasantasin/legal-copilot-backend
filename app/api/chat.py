@@ -34,6 +34,7 @@ from app.services.metrics import track_event, timed_event
 from app.core.rate_limit import check_rate_limit
 from app.core.uploads import read_upload_limited
 from app.services.voice import synthesize_speech, transcribe_audio
+from app.services.ingestion import sanitize_pii
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["Legal Chat"])
@@ -651,12 +652,20 @@ async def _prepare_chat_turn(
 
     lang = detect_language(payload.query)
 
+    # Defence-in-depth PII scrubbing: the browser masks before sending, but the
+    # backend never trusts that — the text handed to retrieval/LLM (current
+    # query and history) is scrubbed here too. The owner's own stored chat
+    # history keeps their original wording (private to their account).
+    scrubbed_query, _pii_stats = sanitize_pii(payload.query or "")
+    if _pii_stats.get("total", 0) > 0:
+        logger.info(f"[PII Redactor] Scrubbed {_pii_stats['total']} item(s) from chat query")
+
     deduction = await check_and_deduct_credits(
         user=current_user,
         db=db,
         cost=1,
         tx_type=CreditTxType.CHAT_QUERY,
-        description=f"Chat query: {payload.query[:30]}...",
+        description=f"Chat query: {scrubbed_query[:30]}...",
         chat_mode=session.session_mode,
         commit=False,
     )
@@ -675,7 +684,7 @@ async def _prepare_chat_turn(
 
     for msg in raw_history:
         if msg.role == "user":
-            formatted_chat_history.append(HumanMessage(content=msg.content))
+            formatted_chat_history.append(HumanMessage(content=sanitize_pii(msg.content or "")[0]))
         elif msg.role == "assistant":
             formatted_chat_history.append(AIMessage(content=msg.content))
             is_follow_up_to_clarification = getattr(msg, "needs_clarification", False)
@@ -684,7 +693,7 @@ async def _prepare_chat_turn(
         "messages": formatted_chat_history,
         "user_id": current_user.id,
         "user_role": current_user.role.value,
-        "query": payload.query,
+        "query": scrubbed_query,
         "retrieved_docs": [],
         "final_answer": None,
         "citation_verified": False,

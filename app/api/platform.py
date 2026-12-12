@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
 from app.models.user import User, UserRole
@@ -26,12 +27,12 @@ async def get_system_status(db: AsyncSession = Depends(get_db)):
     Public system status endpoint.
     Used by frontend (login modal, landing) to determine if Instant Judge Mode is active.
     """
-    instant_judge_mode = False
+    instant_judge_mode = bool(settings.INSTANT_JUDGE_MODE)
     judge_lawyer_name = None
     try:
         sys_cfg = await db.scalar(select(SystemConfig).where(SystemConfig.id == 1))
         if sys_cfg:
-            instant_judge_mode = bool(sys_cfg.instant_judge_mode)
+            instant_judge_mode = instant_judge_mode or bool(sys_cfg.instant_judge_mode)
             if instant_judge_mode and sys_cfg.fixed_judge_lawyer_id:
                 lp = await db.scalar(
                     select(LawyerProfile).where(LawyerProfile.id == sys_cfg.fixed_judge_lawyer_id)

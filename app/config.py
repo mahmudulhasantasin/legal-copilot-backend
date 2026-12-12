@@ -27,7 +27,17 @@ class Settings(BaseSettings):
     # ✅ SEC-AUTH-02: "production" environments must set a real SECRET_KEY — the weak
     # fallback below is only tolerated in development (a warning is logged there).
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
-    ENABLE_DEMO_LOGIN: bool = os.getenv("ENABLE_DEMO_LOGIN", "true").strip().lower() in ("1", "true", "yes", "on")
+    # Demo login is OFF unless explicitly enabled for a presentation deployment:
+    # set ENABLE_DEMO_LOGIN=true and/or a DEMO_ACCESS_CODE (when a code is set it
+    # is required, timing-safe compared). Admin is never issuable via demo-login.
+    ENABLE_DEMO_LOGIN: bool = os.getenv("ENABLE_DEMO_LOGIN", "false").strip().lower() in ("1", "true", "yes", "on")
+    DEMO_ACCESS_CODE: str = os.getenv("DEMO_ACCESS_CODE", "").strip()
+    # When set, startup seeds/rotates the judge-admin account
+    # (superadmin@contractmind.ai) with this password. Never commit a value.
+    ADMIN_DEMO_PASSWORD: str = os.getenv("ADMIN_DEMO_PASSWORD", "")
+    # Env-level presentation switch for fixed-demo-lawyer routing. Effective
+    # instant-judge mode = DB flag OR this env var (see lawyer_assignment).
+    INSTANT_JUDGE_MODE: bool = os.getenv("INSTANT_JUDGE_MODE", "false").strip().lower() in ("1", "true", "yes", "on")
     SECRET_KEY: str = os.getenv("SECRET_KEY", "temporary-fallback-secret-key-change-in-env")
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
@@ -107,6 +117,11 @@ class Settings(BaseSettings):
 
     # Pydantic Settings Configuration
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @property
+    def demo_login_enabled(self) -> bool:
+        """Demo login opt-in: explicit flag, or presence of an access code."""
+        return bool(self.ENABLE_DEMO_LOGIN or self.DEMO_ACCESS_CODE)
 
     @model_validator(mode="after")
     def _check_secret_key_for_production(self) -> "Settings":

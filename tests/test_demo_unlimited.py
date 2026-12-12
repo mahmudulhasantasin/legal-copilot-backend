@@ -119,21 +119,78 @@ def test_demo_general_has_unlimited_chat_limits_and_regular_users_unchanged():
     assert get_max_active_sessions(free_user) == 5
 
 
-async def test_demo_login_provisions_and_replenishes_99999_credits(async_db):
+async def test_demo_login_provisions_and_replenishes_demo_credits(async_db, monkeypatch):
+    from app.api import auth as _auth
+
+    monkeypatch.setattr(_auth.settings, "ENABLE_DEMO_LOGIN", True)
+    monkeypatch.setattr(_auth.settings, "DEMO_ACCESS_CODE", "")
+
     token = await demo_login(DemoLoginRequest(role="general"), db=async_db)
     assert token["access_token"]
 
     from sqlalchemy import select
     user = await async_db.scalar(select(User).where(User.email == "demo.general@contractmind.ai"))
     assert user is not None
-    assert user.credit_balance == 99999
+    assert user.credit_balance == 500
 
-    # Simulate low balance -> re-login replenishes to 99999
+    # Simulate low balance -> re-login replenishes to the demo grant (500)
     user.credit_balance = 10
     await async_db.commit()
     await demo_login(DemoLoginRequest(role="general"), db=async_db)
     await async_db.refresh(user)
-    assert user.credit_balance == 99999
+    assert user.credit_balance == 500
+
+
+async def test_demo_login_never_issues_admin(async_db, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api import auth as _auth
+
+    monkeypatch.setattr(_auth.settings, "ENABLE_DEMO_LOGIN", True)
+    monkeypatch.setattr(_auth.settings, "DEMO_ACCESS_CODE", "")
+
+    with pytest.raises(HTTPException) as exc:
+        await demo_login(DemoLoginRequest(role="admin"), db=async_db)
+    assert exc.value.status_code == 403
+
+
+async def test_demo_login_requires_access_code_when_configured(async_db, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api import auth as _auth
+
+    monkeypatch.setattr(_auth.settings, "ENABLE_DEMO_LOGIN", False)
+    monkeypatch.setattr(_auth.settings, "DEMO_ACCESS_CODE", "judge-secret-123")
+
+    # No code -> rejected even though a code enables demo mode.
+    with pytest.raises(HTTPException) as exc:
+        await demo_login(DemoLoginRequest(role="general"), db=async_db)
+    assert exc.value.status_code == 401
+
+    # Wrong code -> rejected.
+    with pytest.raises(HTTPException) as exc:
+        await demo_login(DemoLoginRequest(role="lawyer", access_code="wrong"), db=async_db)
+    assert exc.value.status_code == 401
+
+    # Correct code -> token issued. (general: lawyer provisioning needs the
+    # lawyer_profiles table, which this fixture intentionally does not create.)
+    token = await demo_login(
+        DemoLoginRequest(role="general", access_code="judge-secret-123"), db=async_db
+    )
+    assert token["access_token"]
+
+
+async def test_demo_login_disabled_by_default(async_db, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api import auth as _auth
+
+    monkeypatch.setattr(_auth.settings, "ENABLE_DEMO_LOGIN", False)
+    monkeypatch.setattr(_auth.settings, "DEMO_ACCESS_CODE", "")
+
+    with pytest.raises(HTTPException) as exc:
+        await demo_login(DemoLoginRequest(role="general"), db=async_db)
+    assert exc.value.status_code == 403
 
 
 async def test_demo_general_bypasses_session_message_and_credit_limits(async_db, monkeypatch):

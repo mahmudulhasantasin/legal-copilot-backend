@@ -292,13 +292,12 @@ def get_llm(prefer_chat_model: bool = False) -> BaseChatModel:
     elif "gemini" in available:
         providers_list.append(available.pop("gemini"))
 
-    # Append remaining available fallback providers in order: Gemini -> OpenRouter(Muse) -> Groq
-    for key in ("gemini", "openrouter", "groq"):
+    # Append remaining available fallback providers in order:
+    # Gemini -> OpenRouter(Muse) -> Groq -> ZAI (documented last resort;
+    # previously ZAI was stranded unreachable unless it was the only provider).
+    for key in ("gemini", "openrouter", "groq", "zai"):
         if key in available:
             providers_list.append(available.pop(key))
-
-    if not providers_list and "zai" in available:
-        providers_list.append(available.pop("zai"))
 
     chain = _chain_llms(providers_list)
     with _LLM_CACHE_LOCK:

@@ -22,10 +22,15 @@ _LOCK = threading.Lock()
 
 
 def client_ip(request) -> str:
-    """Best-effort client IP: honor Render/reverse-proxy X-Forwarded-For first."""
+    """Best-effort client IP behind the platform proxy (Render).
+
+    X-Forwarded-For is `client, proxy1, proxy2...`: the first entries are
+    client-controlled and spoofable, while the trusted platform proxy appends
+    the real peer last. Trust the LAST hop, not the first.
+    """
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        return forwarded.split(",")[-1].strip()
     return request.client.host if request.client else "unknown"
 
 

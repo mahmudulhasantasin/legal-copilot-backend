@@ -98,7 +98,7 @@ def test_get_chat_llm_prioritizes_gemini(monkeypatch):
     chat_llm = get_chat_llm()
     assert isinstance(chat_llm, CustomFallbackLLM)
     assert chat_llm.primary_name == "Gemini"
-    assert chat_llm.fallback_name == "OpenRouter(Muse)->Groq"
+    assert chat_llm.fallback_name == "OpenRouter(Muse)->Groq->ZAI"
 
 
 def test_get_llm_three_tier_chain(monkeypatch):
@@ -111,8 +111,8 @@ def test_get_llm_three_tier_chain(monkeypatch):
     llm = get_llm()
     assert isinstance(llm, CustomFallbackLLM)
     assert llm.primary_name == "Gemini"
-    assert llm.fallback_name == "OpenRouter(Muse)->Groq"
-    assert "ZAI" not in llm.fallback_name
+    # ZAI is the documented last-resort fallback: reachable after Groq.
+    assert llm.fallback_name == "OpenRouter(Muse)->Groq->ZAI"
 
 
 def test_get_llm_gemini_muse_groq_chain(monkeypatch):

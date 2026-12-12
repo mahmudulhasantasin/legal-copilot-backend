@@ -25,7 +25,7 @@
   - [3. Multi-Tier Resilient LLM Waterfall Chain](#3-multi-tier-resilient-llm-waterfall-chain)
   - [4. Human-in-the-Loop (HITL) Advocate Marketplace Engine](#4-human-in-the-loop-hitl-advocate-marketplace-engine)
   - [5. FinTech Payment Gateway & Atomic Double-Entry Ledger](#5-fintech-payment-gateway--atomic-double-entry-ledger)
-  - [6. FastMCP 2.0 Server Protocol (Cursor & Claude Desktop)](#6-fastmcp-20-server-protocol-cursor--claude-desktop)
+  - [6. FastMCP Server Protocol (Cursor & Claude Desktop)](#6-fastmcp-20-server-protocol-cursor--claude-desktop)
   - [7. Enterprise Compliance OS & Policy Playbooks](#7-enterprise-compliance-os--policy-playbooks)
 - [Full Security Audit & Production Hardening Report](#-full-security-audit--production-hardening-report)
 - [Exhaustive API Specification (30+ Endpoints)](#-exhaustive-api-specification-30-endpoints)
@@ -55,7 +55,7 @@ In developing economies like Bangladesh, access to formal justice and contract s
 
 ```mermaid
 graph TD
-    Client["Client Layer\n(Next.js 16 Web / Cursor / Claude Desktop)"] -->|HTTPS / FastMCP 2.0| Gateway["FastAPI API Gateway\n(Uvicorn + Security Middleware)"]
+    Client["Client Layer\n(Next.js 16 Web / Cursor / Claude Desktop)"] -->|HTTPS / FastMCP| Gateway["FastAPI API Gateway\n(Uvicorn + Security Middleware)"]
 
     Gateway --> Auth["Authentication & RBAC\n(JWT tv-versioning, BCrypt DOS guard)"]
     Gateway --> QA["Chat Copilot Graph\n(LangGraph State Machine)"]
@@ -190,11 +190,11 @@ The platform uses a resilient fallback chain implemented via `CustomFallbackLLM`
 - **Multi-Channel Lawyer Payouts**: Secure withdrawal workflow via bKash, Nagad, Rocket, or direct Bank Wire.
 
 ### 5. FinTech Payment Gateway & Atomic Double-Entry Ledger
-- **SSLCommerz v4 Gateway**: Native checkout supporting bKash, Nagad, Upay, Visa, and Mastercard with IPN MD5 hash verification.
+- **SSLCommerz v4 Gateway**: Native checkout supporting bKash, Nagad, Upay, Visa, and Mastercard with IPN MD5 hash verification. The congress demo deployment runs on **sandbox keys** (`SSLCOMMERZ_IS_SANDBOX=true`); live merchant keys are a paperwork step, not a code change.
 - **Atomic Concurrency Protection**: All credit consumption, deductions, and refunds utilize pessimistic database row locks (`SELECT ... FOR UPDATE`), mathematically preventing double-spending.
 - **Opaque Credit Economy**: Platform credits conceal internal margin metrics while offering fractional micro-pricing (e.g. ৳28 micro-queries).
 
-### 6. FastMCP 2.0 Server Protocol (Cursor & Claude Desktop)
+### 6. FastMCP Server Protocol (Cursor & Claude Desktop)
 Developers and corporate legal teams can integrate Bangladesh law directly into **Cursor IDE** and **Claude Desktop** via our stateless FastMCP server:
 ```json
 // Claude Desktop: claude_desktop_config.json
@@ -233,7 +233,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | **SEC-BOLA-01** | Authorization | 🟢 Low | Inconsistent authorization on shared contract downloads | Unified owner, enterprise, assigned lawyer, and admin permission check | ✅ Resolved |
 | **CORS-01** | Network | 🟢 Low | Wildcard regex allowing third-party Vercel subdomains | Strict origin regex whitelist matching only verified `advotech-copilot*.vercel.app` domains | ✅ Resolved |
 | **HDR-01** | Web Security | 🟢 Low | Missing OWASP security response headers | Security middleware injecting `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block` | ✅ Resolved |
-| **DEMO-01** | Evaluation Access | 🟢 Info | Hackathon judge fast-access endpoint (`/api/auth/demo-login`) | Controlled via `ENABLE_DEMO_LOGIN` env flag (`false` disables in strict prod); demo accounts use `DEMO_SEALED$` hashes so `/login` cannot bypass | ✅ Guarded |
+| **DEMO-01** | Evaluation Access | 🟢 Info | Hackathon judge fast-access endpoint (`/api/auth/demo-login`) | Off by default; enabled only via `ENABLE_DEMO_LOGIN=true` and/or a server-side `DEMO_ACCESS_CODE` (required when set, timing-safe compared, rate-limited). Admin is never demo-issued (credential-only seeded account); demo accounts use `DEMO_SEALED$` hashes so `/login` cannot bypass | ✅ Guarded |
 
 ---
 
@@ -245,7 +245,7 @@ A rigorous full-system security evaluation was conducted across the backend code
 | `POST` | `/api/auth/register` | Public | Register new user with email/password and generate 6-digit OTP |
 | `POST` | `/api/auth/verify-otp` | Public | Verify OTP code with brute-force lockout protection |
 | `POST` | `/api/auth/login` | Public | Authenticate user, return JWT bearer token with `tv` version claim |
-| `POST` | `/api/auth/demo-login` | Evaluation (`ENABLE_DEMO_LOGIN`) | Hackathon judge quick-access (`general`, `lawyer`, `enterprise_admin`, `admin`); disabled when `ENABLE_DEMO_LOGIN=false` |
+| `POST` | `/api/auth/demo-login` | Evaluation (off by default) | Judge quick-access for `general` / `lawyer` / `enterprise_admin` when `ENABLE_DEMO_LOGIN=true` and/or `DEMO_ACCESS_CODE` is set (code required when configured). **Admin is never issued here** — the judge-admin account is credential-only, seeded via `ADMIN_DEMO_PASSWORD`. |
 | `POST` | `/api/auth/google` | Public | Verify Google OAuth 2.0 ID token and create/login user |
 | `POST` | `/api/auth/logout` | Authenticated | Server-side session revocation: increments `token_version` |
 | `POST` | `/api/auth/forgot-password` | Public | Request password reset verification code via email |

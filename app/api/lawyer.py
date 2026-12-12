@@ -228,7 +228,7 @@ async def accept_offer(
             raise HTTPException(400, "Offer expired. Task has been re-queued.")
 
     sys_cfg = await db.scalar(select(SystemConfig).where(SystemConfig.id == 1))
-    is_judge_mode = bool(sys_cfg and sys_cfg.instant_judge_mode)
+    is_judge_mode = bool((sys_cfg and sys_cfg.instant_judge_mode) or settings.INSTANT_JUDGE_MODE)
 
     profile = await db.scalar(select(LawyerProfile).where(LawyerProfile.id == lawyer.id).with_for_update())
     if profile.active_task_count >= profile.max_concurrent_tasks and not is_judge_mode:

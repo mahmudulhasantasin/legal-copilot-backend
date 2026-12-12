@@ -220,7 +220,9 @@ class ResetPasswordRequest(BaseModel):
 
 class DemoLoginRequest(BaseModel):
 
-    role: str = Field(..., description="general | lawyer | enterprise_admin | admin")
+    role: str = Field(..., description="general | lawyer | enterprise_admin (admin is credential-only, never demo-issued)")
+    # Required when the deployment sets DEMO_ACCESS_CODE; ignored otherwise.
+    access_code: Optional[str] = Field(default=None, description="Judge/presentation demo access code")
 
 
 
@@ -949,7 +951,16 @@ async def register_with_google(payload: GoogleRegisterRequest, db: AsyncSession 
 
 @router.post("/login", response_model=Token)
 
-async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(payload: LoginRequest, request: Request = None, db: AsyncSession = Depends(get_db)):
+
+    # Brute-force guard: per IP+account sliding window (direct test calls pass no request).
+    if request is not None:
+        check_rate_limit(
+            f"login:{client_ip(request)}:{(payload.email or '').strip().lower()}",
+            max_requests=10,
+            window_seconds=60,
+            detail="Too many login attempts. Please wait a minute and try again.",
+        )
 
     user = await _get_user_by_email(db, payload.email)
 
@@ -980,23 +991,57 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/demo-login", response_model=Token)
-async def demo_login(payload: DemoLoginRequest, db: AsyncSession = Depends(get_db)):
+async def demo_login(payload: DemoLoginRequest, request: Request = None, db: AsyncSession = Depends(get_db)):
     """Fast-access demo authentication for hackathon judges and evaluators.
-    Issues a valid, signed JWT token and auto-provisions or activates the demo profile.
-    Controlled by settings.ENABLE_DEMO_LOGIN (set ENABLE_DEMO_LOGIN=false in strict prod).
+
+    Safety model (presentation deployments):
+    - Disabled by default. Enabled only when ENABLE_DEMO_LOGIN=true and/or a
+      DEMO_ACCESS_CODE is configured on the server.
+    - When DEMO_ACCESS_CODE is set, a correct access_code is required
+      (timing-safe compare) — issue the code only in the private judge pack.
+    - ADMIN is never issued here. The seeded judge-admin account signs in
+      with a real password (see ADMIN_DEMO_PASSWORD in the deployment runbook).
+    - Per-IP rate limited; demo profiles are fictitious seeded accounts.
     """
-    if not settings.ENABLE_DEMO_LOGIN:
+    if request is not None:
+        check_rate_limit(
+            f"demo-login:{client_ip(request)}",
+            max_requests=10,
+            window_seconds=60,
+            detail="Too many demo login attempts. Please wait a minute and try again.",
+        )
+
+    if not settings.demo_login_enabled:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Demo login is disabled in this environment.",
         )
+
+    if settings.DEMO_ACCESS_CODE:
+        provided = (payload.access_code or "").strip()
+        if not provided or not secrets.compare_digest(provided, settings.DEMO_ACCESS_CODE):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing demo access code.",
+            )
+
     role_key = (payload.role or "").strip().lower()
+
+    if role_key in ("admin", "superadmin", "super_admin", "system_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Admin demo login is disabled. Super-admin access is credential-only: "
+                "sign in with the judge-admin account (credentials are provided in the "
+                "private submission pack, never via one-click demo login)."
+            ),
+        )
 
     if role_key in ("general", "client", "freelancer", "sme"):
         target_role = UserRole.GENERAL
         target_email = "demo.general@contractmind.ai"
         target_name = "Tariqul Islam (Demo Citizen/SME)"
-        target_credits = 99999
+        target_credits = 500
         target_tier = SubscriptionTier.PRO
     elif role_key in ("lawyer", "advocate"):
         target_role = UserRole.LAWYER
@@ -1010,16 +1055,10 @@ async def demo_login(payload: DemoLoginRequest, db: AsyncSession = Depends(get_d
         target_name = "Kazi Farhan (Demo Enterprise Admin)"
         target_credits = 0
         target_tier = SubscriptionTier.ENTERPRISE
-    elif role_key in ("admin", "superadmin", "super_admin", "system_admin"):
-        target_role = UserRole.ADMIN
-        target_email = "superadmin@contractmind.ai"
-        target_name = "System Administrator (Demo SuperAdmin)"
-        target_credits = 99999
-        target_tier = SubscriptionTier.ENTERPRISE
     else:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported demo role: '{payload.role}'. Supported roles: general, lawyer, enterprise_admin, admin."
+            detail=f"Unsupported demo role: '{payload.role}'. Supported roles: general, lawyer, enterprise_admin."
         )
 
     user = await _get_user_by_email(db, target_email)
@@ -1076,10 +1115,8 @@ async def demo_login(payload: DemoLoginRequest, db: AsyncSession = Depends(get_d
         user.is_active = True
         user.is_verified = True
         user.role = target_role
-        if target_role == UserRole.GENERAL and user.credit_balance < 1000:
-            user.credit_balance = 99999
-        elif target_role == UserRole.ADMIN and user.credit_balance < 1000:
-            user.credit_balance = 99999
+        if target_role == UserRole.GENERAL and user.credit_balance < 500:
+            user.credit_balance = 500
 
         if target_role == UserRole.LAWYER:
             lp_stmt = select(LawyerProfile).where(LawyerProfile.user_id == user.id)
