@@ -27,4 +27,5 @@ jobs:
         env:
           ENVIRONMENT: development
           SECRET_KEY: ci-test-secret-key-not-for-production
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/test
         run: pytest -q
