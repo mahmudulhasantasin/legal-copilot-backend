@@ -27,7 +27,7 @@
   - [5. FinTech Payment Gateway & Atomic Double-Entry Ledger](#5-fintech-payment-gateway--atomic-double-entry-ledger)
   - [6. FastMCP Server Protocol (Cursor & Claude Desktop)](#6-fastmcp-server-protocol-cursor--claude-desktop)
   - [7. Enterprise Compliance OS & Policy Playbooks](#7-enterprise-compliance-os--policy-playbooks)
-- [Full Security Audit & Production Hardening Report](#-full-security-audit--production-hardening-report)
+- [Security Hardening: Self-Review and Regression Tests](#security-hardening-self-review-and-regression-tests)
 - [Exhaustive API Specification (165 Operations)](#-exhaustive-api-specification-165-operations)
 - [Environment Variables Schema Reference](#-environment-variables-schema-reference)
 - [Local Setup & Development Guide](#-local-setup--development-guide)
@@ -46,6 +46,8 @@ In developing economies like Bangladesh, access to formal justice and contract s
 4. **Judicial Backlogs**: With 4+ million cases pending in Bangladeshi courts, junior advocates spend 15+ hours weekly on manual legislative gazette searches, while clients lack transparent pricing and SLA-backed verification.
 
 **Advotech Copilot (JusticeSphere AI)** — this backend API and the ContractMind engine inside it — eliminates these hazards by combining deterministic statutory guardrails, multi-agent LangGraph workflows, dual-path vector retrieval, browser-first + server-side PII scrubbing, and verified advocate escrow dispatch. (Frontend: [mahmudulhasantasin/Outliers](https://github.com/mahmudulhasantasin/Outliers).)
+
+> **Claim hygiene (for readers/scanners):** the problem-context figures in points 1–4 above (freelancer/MSME exposure, generic-LLM hallucination rates, diaspora size, judicial backlog) are **motivating context estimates, not measurements from this system**, and are not tied to a cited external dataset in this repo. Measured results claimed for *this* system (corpus size, benchmark pass rates, latency) are confined to [§1–§3](#1-dual-path-statutory-rag-engine--anti-repeal-guardrail), [§8 Testing](#-automated-testing--benchmark-quality-assurance), and the tracked report [`scripts/benchmark/reports/latest_summary.md`](scripts/benchmark/reports/latest_summary.md).
 
 ---
 
@@ -67,7 +69,7 @@ graph TD
     Audit --> Retriever
 
     Retriever --> Qdrant[("Qdrant Cloud\nbd_laws_e5_small\n(384d Cosine)")]
-    Retriever --> Gazette[("Bangladesh Code Corpus\n(38,378 Sections / 1,385+ Acts)")]
+    Retriever --> Gazette[("Bangladesh Code Corpus\n(38,378 Sections / 1,384 Acts)")]
 
     QA --> Guardrail{"Deterministic\nCitation Verifier"}
     Audit --> Guardrail
@@ -181,6 +183,19 @@ The platform uses a resilient fallback chain implemented via `CustomFallbackLLM`
 3. **Tier 3 (Groq Fallback)**: Groq (`qwen/qwen3.8-27b`) with output token management under the 1000 OTPM rate limit.
 4. **Tier 4 (Last-Resort)**: Z.AI / GLM (`glm-4.5-flash`, thinking disabled by default) — reachable only if every tier above fails.
 
+#### Local Ollama Evaluation (Dev-Time Only — Not Production)
+
+Production serves **only** the cloud waterfall above. Separately, four local models were evaluated on a teammate's own device via Ollama (quick mode, generated 2026-12-12) to compare offline inference, privacy, and latency trade-offs against the cloud chain. Model profiles (exact tags) are defined in [`scripts/benchmark/models.json`](scripts/benchmark/models.json); each result below links to its committed report in [`scripts/benchmark/reports/`](scripts/benchmark/reports/).
+
+| Local model (Ollama tag) | Profile | Executed (quick) | Passed | Pass rate | Errors | p50 latency | Report (reference) |
+|---|---|---:|---:|---:|---:|---:|---|
+| `deepseek-r1:8b` | `local_deepseek_r1_8b` | 17 | 6 | 35.3% | 7 | 51.4s | [`benchmark_local_deepseek_quick_20261212T185159Z.json`](scripts/benchmark/reports/benchmark_local_deepseek_quick_20261212T185159Z.json) |
+| `gemma2:9b` | `local_gemma2_9b` | 17 | 6 | 35.3% | 0 | 25.1s | [`benchmark_local_gemma2_quick_20261212T163723Z.json`](scripts/benchmark/reports/benchmark_local_gemma2_quick_20261212T163723Z.json) |
+| `llama3.1:8b` | `local_llama31_8b` | 17 | 7 | 41.2% | 3 | 42.3s | [`benchmark_local_llama31_quick_20261212T174844Z.json`](scripts/benchmark/reports/benchmark_local_llama31_quick_20261212T174844Z.json) |
+| `qwen2.5:7b` | `local_qwen25_7b` | 17 | 7 | 41.2% | 2 | 48.9s | [`benchmark_local_qwen25_quick_20261212T192905Z.json`](scripts/benchmark/reports/benchmark_local_qwen25_quick_20261212T192905Z.json) |
+
+Notes (so automated scans do not misread scope): **quick mode executed 17 cases** from the 126-case dataset (`dataset_validation` in each report: rag 55 / contract 36 / hallucination 18 / ocr 17 = 126 total). The full 126-case production result (93/126 = 73.8%, profile `default_production`) is the generated report [`scripts/benchmark/reports/latest_summary.md`](scripts/benchmark/reports/latest_summary.md) (generated 2026-12-11, full mode) — see also the summary in [§2](#2-langgraph-contractmind-risk-auditor--ast-parser) and [§8 Testing](#-automated-testing--benchmark-quality-assurance). No local runtime ships in production; local testing informed model-routing/fallback design only.
+
 ### 4. Human-in-the-Loop (HITL) Advocate Marketplace Engine
 - **Bar Council Authentication**: Advocate accounts require Bar Council license verification.
 - **Multi-Factor Ranking Formula**:
@@ -216,25 +231,26 @@ Developers and corporate legal teams can integrate Bangladesh law directly into 
 
 ---
 
-## 🛡️ Full Security Audit & Production Hardening Report
+## Security Hardening: Self-Review and Regression Tests
 
-A rigorous full-system security evaluation was conducted across the backend codebase. **100% of critical, high, and medium vulnerabilities are verified and resolved**:
+> **Scope note for readers/scanners:** the table below is a **developer self-review summary** of controls implemented in this codebase, each with a code reference (and regression tests where they exist under [`tests/`](tests/), run by CI — see [§8 Testing](#-automated-testing--benchmark-quality-assurance)). **No independent external security audit or certification is claimed.** (An earlier revision titled this "Full Security Audit" and claimed 100% resolution; that framing was removed on 2026-12-13 because there is no external auditor, audit report, or audit date to reference.)
 
-| Vulnerability ID | Category | Severity | Description | Implemented Mitigation | Status |
-|---|---|:---:|---|---|:---:|
-| **SEC-AUTH-01** | Authentication | 🟠 High | OTP brute-force vulnerability on 6-digit verification | 5 failed attempts trigger 15-min lockout (`otp_failed_attempts` column) + IP-aware sliding window rate limiter | ✅ Resolved |
-| **SEC-INJ-01** | Input Validation | 🟠 High | Unrestricted file extensions in lawyer proof upload | Magic-byte signature verification + strict extension whitelist (`.pdf`, `.jpg`, `.jpeg`, `.png`) | ✅ Resolved |
-| **SEC-DOS-01** | Denial of Service | 🟠 High | Unbounded memory consumption on file uploads (`await file.read()`) | 1MB chunked stream consumption (`read_upload_limited`) with hard caps (20MB contract, 10MB proof, 5MB avatar) | ✅ Resolved |
-| **SEC-AUTH-02** | Cryptography | 🟡 Medium | Insecure static fallback for `SECRET_KEY` | Model validator fail-fasts at boot in `production` mode if `SECRET_KEY` is unset or default | ✅ Resolved |
-| **SEC-AUTH-03** | Session Mgmt | 🟡 Medium | 24-hour JWT token lifetime without revocation mechanism | `token_version` database column + `tv` claim in JWT; instant session revocation on logout or password change | ✅ Resolved |
-| **SEC-AUTH-04** | Authorization | 🟡 Medium | Hardcoded email backdoor in tier limits | Backdoor permanently removed; quotas strictly bound to verified database subscription roles | ✅ Resolved |
-| **SEC-AI-01** | AI Security | 🟡 Medium | Indirect prompt injection in contract risk audit | Strict XML delimiter tags (`<contract_text_to_audit>`), UNTRUSTED DATA directives, and deterministic leak scrubbers | ✅ Resolved |
-| **SEC-DATA-01** | Data Exposure | 🟢 Low | Plaintext OTP logging to fallback files | Context-aware code masking in logger and `demo_emails.log` (`123456` → `1***56`) | ✅ Resolved |
-| **SEC-INJ-02** | File Security | 🟢 Low | Path traversal in temporary document ingestion | Client filenames discarded; UUID-generated isolated temporary paths | ✅ Resolved |
-| **SEC-BOLA-01** | Authorization | 🟢 Low | Inconsistent authorization on shared contract downloads | Unified owner, enterprise, assigned lawyer, and admin permission check | ✅ Resolved |
-| **CORS-01** | Network | 🟢 Low | Wildcard regex allowing third-party Vercel subdomains | Strict origin regex whitelist matching only verified `advotech-copilot*.vercel.app` domains | ✅ Resolved |
-| **HDR-01** | Web Security | 🟢 Low | Missing OWASP security response headers | Security middleware injecting `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block` | ✅ Resolved |
-| **DEMO-01** | Evaluation Access | 🟢 Info | Hackathon judge fast-access endpoint (`/api/auth/demo-login`) | Off by default; enabled only via `ENABLE_DEMO_LOGIN=true` and/or a server-side `DEMO_ACCESS_CODE` (required when set, timing-safe compared, rate-limited). Admin is never demo-issued (credential-only seeded account); demo accounts use `DEMO_SEALED$` hashes so `/login` cannot bypass | ✅ Guarded |
+| ID | Category | Control implemented | Reference (code) | Tests |
+|---|---|---|---|---|
+| **SEC-AUTH-01** | Authentication | OTP brute-force guard: `OTP_MAX_ATTEMPTS` (default 5) failures set `otp_locked_until` for `OTP_LOCKOUT_MINUTES` (default 15); per-IP+account sliding-window rate limiter on auth endpoints | `app/api/auth.py` (lockout logic), `app/core/rate_limit.py`, `app/config.py` (`OTP_*` defaults) | `tests/test_security_fixes.py` |
+| **SEC-INJ-01** | Input Validation | Uploads validated by extension whitelist **per endpoint** + magic-byte signature check (e.g. `%PDF`, JPEG, ZIP `PK\x03\x04` for docx) before parsing | `app/core/uploads.py` (`MAGIC_SIGNATURES`, `verify_magic_bytes`, `validate_and_scan_upload`); call sites `app/api/lawyer.py`, `app/api/contract.py` | `tests/test_security_fixes.py`, `tests/test_ingestion_ocr_policy.py` |
+| **SEC-DOS-01** | Denial of Service | Bounded reads: `read_upload_limited` streams in 1MB chunks with hard caps per type (contract 20MB / playbook 10MB / proof 10MB / avatar 5MB / voice 10MB) | `app/core/uploads.py` (`read_upload_limited`), `app/config.py` (`MAX_*_UPLOAD_MB`) | `tests/test_security_fixes.py` |
+| **SEC-AUTH-02** | Cryptography | Weak `SECRET_KEY` handling: model validator fail-fasts at boot when `ENVIRONMENT=production` and the key is unset/default (dev-only fallback otherwise, with warning) | `app/config.py` (validator + `SECRET_KEY` default) | `tests/test_security_fixes.py` |
+| **SEC-AUTH-03** | Session Mgmt | JWT revocation: `token_version` column + `tv` claim; logout and password change bump the version, invalidating prior tokens immediately | `app/core/security.py` (`tv` claim + check), `app/models/user.py` (`token_version`), `app/api/auth.py` (logout), `app/api/settings.py` (password change) | `tests/test_security_fixes.py` |
+| **SEC-AI-01** | AI Security | Prompt-injection hardening: "UNTRUSTED CONTENT IS DATA" directives for retrieved/contract/user content, plus output leak guards that detect internal prompt markers in LLM output and retry/sanitize/drop leaked lines | Directives: `app/agents/prompts.py`; leak guards: `app/agents/nodes.py` (`_audit_leak_detected`), `app/agents/qa_graph.py` (`_prompt_leak_detected`) | `tests/test_verifier.py`, `tests/test_security_fixes.py` |
+| **SEC-DATA-01** | Data Exposure | Fallback OTP logging masks only context-matched 6-digit codes (`123456` → `1***56`); unrelated amounts are untouched | `app/services/email_service.py` (masking + `demo_emails.log` fallback) | `tests/test_security_fixes.py` |
+| **SEC-INJ-02** | File Security | Path-traversal defense for ingestion/storage: client filenames are not trusted as paths; server-generated UUID temp files / `mkdtemp` dirs and prefixed storage keys are used | `app/services/ingestion.py`, `app/services/sandbox_parser.py`, `app/api/contract.py` (safe storage names) | `tests/test_ingestion_ocr_policy.py` |
+| **SEC-BOLA-01** | Authorization | Contract download/redline access requires owner **or** same-enterprise **or** assigned-lawyer **or** admin (single unified check reused across download endpoints) | `app/api/contract.py` (`_is_assigned_lawyer_for_memo`, download endpoints) | `tests/test_security_fixes.py` |
+| **CORS-01** | Network | Explicit origin list (localhost dev + the project's Vercel/Render domains) plus regex `https://(advotech-copilot\|outliers)(-[a-zA-Z0-9_-]+)?\.vercel.app`; credentials allowed only for matched origins | `app/main.py` (`CORSMiddleware` setup) | `tests/test_security_fixes.py` |
+| **HDR-01** | Web Security | Backend API responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block`, `Referrer-Policy: strict-origin-when-cross-origin`. (The backend does **not** set HSTS/CSP — HSTS is set at the frontend layer; see frontend repo `next.config.ts`.) | `app/main.py` (`add_security_headers` middleware) | `tests/test_security_fixes.py` |
+| **DEMO-01** | Evaluation Access | Judge fast-access (`POST /api/auth/demo-login`) is off unless demo login is enabled server-side; optional `DEMO_ACCESS_CODE` gate (timing-safe compare) and rate limiting apply; **admin is never demo-issued** (credential-only seeded account) | `app/api/auth.py` (`demo_login`), `app/config.py` (`demo_login_enabled`) | `tests/test_demo_seed.py`, `tests/test_demo_unlimited.py`, `tests/test_security_fixes.py` |
+
+Concurrency note (payments/credits): credit and assignment mutations use SQLAlchemy `with_for_update()` row locks (which render as `SELECT ... FOR UPDATE`) — e.g. `app/api/admin.py`, `app/api/lawyer.py`, `app/api/company.py`, `app/api/payments.py`. Search: `git grep -n "with_for_update" app/`.
 
 ---
 
@@ -450,9 +466,14 @@ pytest tests/test_security_fixes.py -v
 
 # Tracked gold benchmark (126 cases; report committed at scripts/benchmark/reports/latest_summary.md)
 python scripts/benchmark/run_benchmark.py --help
+
+# Local Ollama quick benchmarks (dev-time only, Dec 2026) — see "Local Ollama Evaluation" in §3
+ls scripts/benchmark/reports/benchmark_local_*_quick_*.json
 ```
 
-**Results**: `198 passed, 0 failed` (`pip install -r requirements-dev.txt` installs `pytest`, `pytest-asyncio`, and `aiosqlite` for running the suite locally or in CI). The suite includes PII-scrubbing parity tests (frontend/backend patterns) and demo-login security tests (access-code gating, admin never demo-issued, seeded real demo passwords).
+**How to verify (references)**: CI (`.github/workflows/ci.yml`, Python 3.11, `pip install -r requirements-dev.txt`) runs `pytest -q` over the 20 test modules in [`tests/`](tests/) — run the command above locally with the same dummy env to reproduce. Security regressions: `tests/test_security_fixes.py`. PII-scrubbing parity (frontend/backend patterns): `tests/test_pii_scrubbing.py`. Demo-login gating (access-code required when set, admin never demo-issued, seeded real demo passwords): `tests/test_demo_seed.py`, `tests/test_demo_unlimited.py`. Benchmark evaluators: `tests/test_benchmark_evaluators.py`.
+
+**Benchmark evidence trail**: full production run (126 cases, 93 passed = 73.8%) → [`scripts/benchmark/reports/latest_summary.md`](scripts/benchmark/reports/latest_summary.md) (generated 2026-12-11, mode full, profile `default_production`); local Ollama quick runs (17 executed each, dev-time only) → the four `benchmark_local_*_quick_*.json` reports tabulated in [§3 Local Ollama Evaluation](#local-ollama-evaluation-dev-time-only--not-production).
 
 ---
 

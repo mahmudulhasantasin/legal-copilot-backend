@@ -175,7 +175,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     OUT --> FB[metric_events feedback + live metrics]""",
     "tech_stack": [
         {"layer": "Backend", "items": "FastAPI (async), SQLAlchemy 2, Pydantic, LangGraph agent graphs"},
-        {"layer": "AI", "items": "Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; hybrid 2-path retriever, deterministic guards; local Ollama option (gemma3n:e4b)"},
+        {"layer": "AI", "items": "Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; hybrid 2-path retriever, deterministic guards; local Ollama models evaluated dev-time only (quick benchmark, Dec 2026: deepseek-r1:8b, gemma2:9b, llama3.1:8b, qwen2.5:7b — production remains the cloud waterfall; evidence: scripts/benchmark/models.json + scripts/benchmark/reports/benchmark_local_*_quick_*.json)"},
         {"layer": "Data", "items": "Supabase PostgreSQL, Qdrant Cloud (e5-small inference), 3,791-alias / 1,384-act index (38,378 sections)"},
         {"layer": "Payments", "items": "SSLCommerz (cards, bKash, Nagad, Rocket, NetBanking), credit ledger + expiry cron"},
         {"layer": "Infra", "items": "Render (auto-deploy on push), health checks ping DB + vector store"},
@@ -197,7 +197,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         "privacy": "OTP codes masked in emails, JWT token_version revocation, PII redacted in the browser and re-scrubbed server-side before LLM calls (original files owner-only in Supabase Storage), traversal-proof temp file handling for uploads",
     },
     "ai_layer": {
-        "models": "Google Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; local Ollama models evaluated (gemma3n:e4b, qwen2.5, llama3.2, gemma2) for on-prem option",
+        "models": "Google Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; local Ollama models evaluated dev-time only in quick benchmark (Dec 2026: deepseek-r1:8b, gemma2:9b, llama3.1:8b, qwen2.5:7b; 17 executed cases each — reports in scripts/benchmark/reports/, profiles in scripts/benchmark/models.json). Production serves cloud APIs exclusively; no local runtime ships.",
         "retrieval": "Hybrid 2-path retriever (act aliases → sections; doctrine/precedent → case law). Act Hit@K 90.4%, MRR 0.8418 on the tracked 126-case benchmark (2026-12-11).",
         "personalization": "Persona routing (GENERAL vs LAWYER) changes depth/style, never retrieval scope — retrieval is always the same verified corpus.",
         "explainability": "Every answer carries act + section citations; contract findings reference clause text; guards return deterministic refusals instead of silent guesses.",

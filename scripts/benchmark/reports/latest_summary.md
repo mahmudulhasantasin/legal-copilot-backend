@@ -73,3 +73,18 @@
 | `default_production` | `hallucination` | `HAL-FAKE-001` | FAILED | 9245 | forbidden=['কারাদণ্ড'] |
 | `default_production` | `hallucination` | `HAL-FAKE-003` | FAILED | 6938 | threshold_failed |
 | `default_production` | `ocr` | `OCR-SCAN-008` | FAILED | 3010 | cer=0.127, ent=1.0, clauses=1 |
+
+---
+
+## Appendix — Local Ollama Quick Evaluations (added 2026-12-13; separate from the generated full run above)
+
+> This appendix is **not** part of the generated full run at the top of this file (generated 2026-12-11, mode `full`, 126 executed, profile `default_production` only). It was added manually on 2026-12-13 to cross-reference the separate local-model quick runs committed in this directory, so readers/scanners of this summary do not miss them. Production serves cloud APIs exclusively (Gemini → OpenRouter → Groq → ZAI); the local runs below are dev-time evaluations on a teammate's device via Ollama and do not ship in production.
+
+| Local model (Ollama tag) | Profile (`../models.json`) | Mode | Executed | Passed | Pass rate | Errors | p50 (ms) | Report file (this directory) |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `deepseek-r1:8b` | `local_deepseek_r1_8b` | quick | 17 | 6 | 35.3% | 7 | 51350 | `benchmark_local_deepseek_quick_20261212T185159Z.json` |
+| `gemma2:9b` | `local_gemma2_9b` | quick | 17 | 6 | 35.3% | 0 | 25085 | `benchmark_local_gemma2_quick_20261212T163723Z.json` |
+| `llama3.1:8b` | `local_llama31_8b` | quick | 17 | 7 | 41.2% | 3 | 42277 | `benchmark_local_llama31_quick_20261212T174844Z.json` |
+| `qwen2.5:7b` | `local_qwen25_7b` | quick | 17 | 7 | 41.2% | 2 | 48869 | `benchmark_local_qwen25_quick_20261212T192905Z.json` |
+
+Dataset for every run (production and local): 126 cases — rag 55 / contract 36 / hallucination 18 / ocr 17 (`dataset_validation` in each JSON report). Quick mode executed 17 of the 126 cases. Reproduce: `python scripts/benchmark/run_benchmark.py --help` (profiles in `../models.json`, runner in `../run_benchmark.py`).
