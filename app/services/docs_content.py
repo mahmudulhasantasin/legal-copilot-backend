@@ -192,7 +192,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         {"group": "System", "endpoints": "GET /health · GET / · GET /api/docs (Swagger UI)", "auth": "Public"},
     ],
     "data_layer": {
-        "sources": ["38,378 Bangladesh statute sections ingested into the vector & act store (1,384 codified acts with 3,791 bilingual aliases)", "Gold benchmark sets (contract, RAG, hallucination, OCR) maintained as executable tests", "No user data is scraped — uploads are user-initiated only"],
+        "sources": ["38,378 Bangladesh statute sections / 1,384 acts (3,791 bilingual aliases) in the vector & act store — base corpus from HuggingFace dataset Ashik2380/bdlaws (43,071 section rows / 1,469 acts, itself scraped from official bdlaws.minlaw.gov.bd), supplemented by team scraping of bdlaws for missing/new acts (scripts/scrape_bdlaws_act.py, scripts/update_laws_batch.py)", "Gold benchmark sets (contract, RAG, hallucination, OCR) maintained as executable tests", "No user data is scraped — uploads are user-initiated only"],
         "storage": "Supabase PostgreSQL (users, chats, memos, ledger, metric_events, docs_config) + Qdrant Cloud for vectors",
         "privacy": "OTP codes masked in emails, JWT token_version revocation, PII redacted in the browser and re-scrubbed server-side before LLM calls (original files owner-only in Supabase Storage), traversal-proof temp file handling for uploads",
     },
