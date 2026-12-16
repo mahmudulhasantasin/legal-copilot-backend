@@ -210,9 +210,7 @@ app.add_middleware(
         "http://localhost:5173",     
         "http://localhost:3001",     
         "https://advotech-copilot.vercel.app",  # Production domain
-        "https://outliers-omega.vercel.app",     # Production mirror
         "https://legal-copilot-backend-088i.onrender.com",
-        "https://legal-copilot-backend-npq7.onrender.com",
     ],
     allow_origin_regex=r"https://(advotech-copilot|outliers)(-[a-zA-Z0-9_-]+)?\.vercel\.app",
     allow_credentials=True,
