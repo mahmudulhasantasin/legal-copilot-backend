@@ -27,21 +27,21 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
     "tagline": "AI-powered Legal Intelligence for the Global South",
     "one_liner": "AI contract audits for ৳28 ($0.25) — verified by real lawyers. Legal help that 80% of South Asians can actually afford.",
     "problem": {
-        "headline": "80% of South Asians lack access to justice",
+        "headline": "Structural cost, language, and hallucination barriers in legal access",
         "points": [
-            "A single contract review costs ৳50,000 (~$450) and takes 7 days via a traditional lawyer.",
-            "Legal language is English-heavy; most citizens think in Bengali (or 'Banglish') — existing tools don't handle that.",
-            "Small businesses sign contracts blind: unreliable landlords, vendors, and employers exploit the information gap.",
-            "4.5M+ Bangladeshi diaspora need trustworthy legal help abroad with no local representation.",
+            "4.64 million cases are pending across Bangladesh's judiciary (Parliamentary disclosure via The Daily Star, 31 March 2026), while practitioners manually cross-reference 1,384+ Acts.",
+            "Legal texts are predominantly English/formal legalese whereas citizens transact in Bengali or Banglish; traditional chamber contract review takes days and is priced out of reach for freelancers and MSMEs.",
+            "Generic LLMs fabricate non-existent sections, confuse foreign Indian/US law, and cite repealed statutes (e.g. Digital Security Act 2018 vs Cyber Security / Protection Acts).",
+            "8.7 million Bangladeshi workers abroad (IOM Migration Snapshot 2024 / UN DESA; 4.9M+ in Western Asia/GCC) lack affordable access to verified local advocates.",
         ],
     },
     "solution": {
-        "headline": "An AI-native legal platform with two products: Copilot (Ask) and Audit (Verify)",
+        "headline": "An AI-native legal platform with three verified pillars: Ask, Audit & Countersign",
         "points": [
-            "Copilot Chat: grounded legal Q&A over 38,378 Bangladesh statute sections in Bengali, English and Banglish — every answer cites the exact act & section.",
-            "Contract Audit: upload a PDF, get a 30-second clause-by-clause risk audit (missing clauses, unfair terms, severity-ranked) for ৳28.",
-            "Human-in-the-loop marketplace: real, verified lawyers review and countersign AI audits when stakes are high.",
-            "Lawyer Research Mode: deeper doctrinal retrieval + case-law synthesis for legal professionals.",
+            "Copilot Chat & Voice Mode: grounded legal Q&A over 38,378 Bangladesh Code sections (incl. 2026 amendments) in Bengali, English, and Banglish + Gemini/Whisper STT & Edge Neural TTS.",
+            "ContractMind Audit: upload PDF, DOCX, or scanned image agreements (Chrome Lens hybrid OCR) for clause-by-clause risk scoring (35.4s p50 on benchmark), quote-grounded redlines, Stamp Act 1899 advisory, and DOCX export.",
+            "Human-in-the-Loop marketplace: Bar-Council-verified advocates review and countersign AI audits under a 3-hour offer rotation and 3-day SLA refund guarantee.",
+            "Enterprise ComplianceOS: corporate policy playbooks enforced as a second audit pass, pooled credit wallets, member quotas, and approved-member shared vaults.",
         ],
     },
     "why_now": {
@@ -129,22 +129,23 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
 
 DEFAULT_TECH_DOCS: Dict[str, Any] = {
     "product_overview": {
-        "what_it_does": "Backend API for an AI-native legal platform: grounded bilingual legal chat, 30-second contract audits, lawyer marketplace, enterprise workspaces, credits & payments, and an MCP legal server.",
+        "what_it_does": "Backend API for an AI-native Bangladesh legal platform: grounded bilingual legal chat (incl. 2026 amendments & Voice Mode), sub-minute contract audits (35.4s p50) with DOCX redlines & OCR, HITL advocate marketplace, enterprise playbooks, SSLCommerz v4 payments, and a FastMCP legal server.",
         "target_users": ["General users (Bengali/English/Banglish)", "Lawyers (research mode + marketplace)", "Enterprises (playbooks, quotas, shared audits)", "AI agent developers (MCP server)"],
         "core_use_cases": ["Ask a legal question with statute citations", "Audit a contract PDF for risky/missing clauses", "Get a lawyer to countersign an AI audit", "Buy credits and manage enterprise teams"],
     },
     "feature_matrix": [
-        {"name": "AI Contract Audit (PDF → severity-ranked findings)", "status": "LIVE", "note": "77.8% pass rate (28/36), 91.7% risk accuracy, 100% playbook detection"},
-        {"name": "Grounded Legal Chat (RAG over 1,384 Acts)", "status": "LIVE", "note": "Act Hit@K 90.4%, MRR 0.8418, citation grounding 94.4%"},
-        {"name": "Lawyer Research Mode (doctrinal persona + case-law search)", "status": "LIVE", "note": "Live A/B verified; doctrine/precedent triggers wired"},
-        {"name": "HITL Lawyer Marketplace (audit countersigning)", "status": "LIVE", "note": "SLA cron + inquiry flow"},
-        {"name": "Credits & Payments (SSLCommerz: cards/bKash/Nagad/Rocket)", "status": "LIVE", "note": "Callbacks, IPN, ledger, fulfilment, expiry cron"},
-        {"name": "Legal MCP Server (8 public legal tools + 3 gated internal)", "status": "LIVE", "note": "FastMCP Streamable HTTP (MCP SDK 1.30); retry ladder survives proxy disconnects"},
-        {"name": "Live Metrics Page (metric_events)", "status": "LIVE", "note": "Benchmark runs stream to live DB events"},
-        {"name": "Enterprise Workspaces & Playbooks", "status": "LIVE", "note": "Shared audits, quotas, approvals"},
-        {"name": "Deterministic Hallucination Guards", "status": "LIVE", "note": "Foreign-jurisdiction router + non-existent-section absence guard"},
-        {"name": "OCR Ingest (scanned PDFs)", "status": "BETA", "note": "16/17 gold cases (94.1%); one known table-PDF defect (OCR-SCAN-008)"},
-        {"name": "India / Pakistan / UAE jurisdictions", "status": "PLANNED", "note": "Q1-Q3 2027 — data ingestion only"},
+        {"name": "AI Contract Audit (PDF/DOCX/IMG → severity-ranked findings)", "status": "LIVE", "note": "35.4s p50, 77.8% pass rate (28/36), 91.7% risk accuracy, 100% playbook detection, verbatim quote grounding & Stamp Act 1899 advisory"},
+        {"name": "Grounded Legal Chat (RAG over 1,384 Acts)", "status": "LIVE", "note": "Act Hit@K 90.4%, MRR 0.8418, citation grounding 94.4% across 38,378 sections"},
+        {"name": "2026 Enactments & Amendment Expansion", "status": "LIVE", "note": "Ingested 2026 Labour (Amendment), Cyber Protection, Personal Data Protection, Commercial Court & NI/CrPC/CPC amendments"},
+        {"name": "Voice Mode (Bangla/Banglish STT + Edge Neural TTS)", "status": "LIVE", "note": "Gemini multimodal STT + Groq Whisper (whisper-large-v3) + Microsoft Edge Neural TTS"},
+        {"name": "Annotated DOCX Redlines, Cache & HMAC Share Links", "status": "LIVE", "note": "python-docx +/- redlines, SHA-256 memo cache, Deal Preferences, Deadlines Timeline & /shared/{token}"},
+        {"name": "HITL Lawyer Marketplace (3h/3d SLA & Payouts)", "status": "LIVE", "note": "5-factor ranking, 3-hour offer rotation, 3-day SLA auto-refund, digital seal & bKash/Nagad/Rocket/Bank payouts"},
+        {"name": "Credits & Payments (SSLCommerz v4 + FOR UPDATE Ledger)", "status": "LIVE", "note": "MD5 verify_sign + Order Validation API, idempotent fulfillment & 24h expiry cron (sandbox keys on demo)"},
+        {"name": "Legal MCP Server (8 public legal tools + 3 gated internal)", "status": "LIVE", "note": "FastMCP Streamable HTTP (MCP SDK 1.30) with DNS-rebinding shield & comma-join-safe read-only SQL"},
+        {"name": "Enterprise Workspaces, Playbooks & Vault", "status": "LIVE", "note": "Playbook 2nd-pass audit enforcement, pooled wallets, member quotas & approved-member vault"},
+        {"name": "Deterministic Hallucination & Injection Guards", "status": "LIVE", "note": "Foreign-jurisdiction guard, non-existent-section guard & output leak scrubbing (100% injection defense)"},
+        {"name": "Hybrid PDF OCR & Subprocess Sandbox", "status": "LIVE", "note": "pypdfium2 + Pillow + Chrome Lens OCR inside stripped-env subprocess (16/17 OCR cases = 94.1%)"},
+        {"name": "India / Pakistan / UAE jurisdictions", "status": "PLANNED", "note": "Q1-Q3 2027 — data ingestion on jurisdiction-agnostic RAG core"},
     ],
     "architecture_mermaid": """flowchart LR
     UI[Web Client] -->|HTTPS JWT| API[FastAPI Backend]
@@ -175,7 +176,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     OUT --> FB[metric_events feedback + live metrics]""",
     "tech_stack": [
         {"layer": "Backend", "items": "FastAPI (async), SQLAlchemy 2, Pydantic, LangGraph agent graphs"},
-        {"layer": "AI", "items": "Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; hybrid 2-path retriever, deterministic guards; local Ollama models evaluated dev-time only (quick benchmark, Dec 2026: deepseek-r1:8b, gemma2:9b, llama3.1:8b, qwen2.5:7b — production remains the cloud waterfall; evidence: scripts/benchmark/models.json + scripts/benchmark/reports/benchmark_local_*_quick_*.json)"},
+        {"layer": "AI", "items": "Gemini 3-tier waterfall → OpenRouter (Muse Spark) → Groq Qwen 3.8 27B → Z.AI GLM-4.5 (last resort); hybrid 2-path retriever + 2026 amendment expansion, deterministic guards; local Ollama models evaluated dev-time only (quick benchmark, Dec 2026: deepseek-r1:8b, gemma2:9b, llama3.1:8b, qwen2.5:7b — production remains the cloud waterfall; evidence: scripts/benchmark/models.json + scripts/benchmark/reports/benchmark_local_*_quick_*.json)"},
         {"layer": "Data", "items": "Supabase PostgreSQL, Qdrant Cloud (e5-small inference), 3,791-alias / 1,384-act index (38,378 sections)"},
         {"layer": "Payments", "items": "SSLCommerz (cards, bKash, Nagad, Rocket, NetBanking), credit ledger + expiry cron"},
         {"layer": "Infra", "items": "Render (auto-deploy on push), health checks ping DB + vector store"},
@@ -197,14 +198,14 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         "privacy": "OTP codes masked in emails, JWT token_version revocation, PII redacted in the browser and re-scrubbed server-side before LLM calls (original files owner-only in Supabase Storage), traversal-proof temp file handling for uploads",
     },
     "ai_layer": {
-        "models": "Google Gemini 3.5 Flash Lite (primary) → OpenRouter (Muse) → Groq Qwen 3.8 27B fallback ladder; local Ollama models evaluated dev-time only in quick benchmark (Dec 2026: deepseek-r1:8b, gemma2:9b, llama3.1:8b, qwen2.5:7b; 17 executed cases each — reports in scripts/benchmark/reports/, profiles in scripts/benchmark/models.json). Production serves cloud APIs exclusively; no local runtime ships.",
-        "retrieval": "Hybrid 2-path retriever (act aliases → sections; doctrine/precedent → case law). Act Hit@K 90.4%, MRR 0.8418 on the tracked 126-case benchmark (2026-12-11).",
-        "personalization": "Persona routing (GENERAL vs LAWYER) changes depth/style, never retrieval scope — retrieval is always the same verified corpus.",
-        "explainability": "Every answer carries act + section citations; contract findings reference clause text; guards return deterministic refusals instead of silent guesses.",
+        "models": "Google Gemini 3-tier → OpenRouter (Muse Spark) → Groq Qwen 3.8 27B → Z.AI GLM-4.5 (last resort); local Ollama models evaluated dev-time only in quick benchmark (Dec 2026: deepseek-r1:8b, gemma2:9b, llama3.1:8b, qwen2.5:7b; 17 executed cases each — reports in scripts/benchmark/reports/, profiles in scripts/benchmark/models.json). Production serves cloud APIs exclusively; no local runtime ships.",
+        "retrieval": "Hybrid 2-path retriever (3,791 bilingual aliases + 2026 amendment auto-expansion → Qdrant dense 0.36 cutoff + FastMCP precedent lookup). Act Hit@K 90.4%, MRR 0.8418 on the tracked 126-case benchmark (2026-12-11).",
+        "personalization": "Persona routing (GENERAL vs LAWYER vs ENTERPRISE) adapts tone and playbook enforcement, never retrieval accuracy — all grounded on the verified 38,378-section corpus.",
+        "explainability": "Every answer carries act + section citations; contract findings reference verbatim grounded quotes (unverified redlines withheld); guards return deterministic refusals instead of silent guesses.",
     },
     "performance": {
-        "load_expectation": "Single-region launch (Bangladesh): audit ~30s end-to-end, chat latency dominated by LLM + one Qdrant round-trip; connection pool + async DB layer sized for hundreds of concurrent sessions.",
-        "optimization": "Async FastAPI everywhere, background cron for SLA/expiry, incremental audit caching, lazy-loaded /docs page with cached live stats, LLM retry ladder instead of blocking failures.",
+        "load_expectation": "Single-region launch (Bangladesh): 35.4s contract audit p50 and 10.4s overall p50 on the 126-case benchmark; async SQLAlchemy pool (pool_size=15, max_overflow=10, statement_cache_size=0 for PgBouncer).",
+        "optimization": "Async FastAPI everywhere, APScheduler background cron for 3h/3d SLA & expiry, SHA-256 contract memo caching, parallel 4-clause audit batching, boilerplate skipping, and 4-tier LLM retry waterfall.",
     },
     "security": {
         "auth": "JWT with token_version revocation (logout bumps version), OTP-verified signup, RBAC (GENERAL/LAWYER/ENTERPRISE/ADMIN), production fails fast on weak SECRET_KEY.",
@@ -237,6 +238,12 @@ DEFAULT_ROADMAP: Dict[str, Any] = {
 }
 
 DEFAULT_CHANGELOG: List[Dict[str, Any]] = [
+    {"date": "2026-12-16", "version": "v1.4.0", "changes": [
+        "Hardened docs admin RBAC ([UserRole.ADMIN]), enterprise member approval BOLA, MCP comma-join SQL allowlist, SSLCommerz IPN store_passwd guard, Google OAuth merge, and Markdown link sanitization",
+        "202/202 backend pytest cases passing in CI; added Pillow to production requirements for Docker PDF OCR",
+        "Ingested 2026 enactments & amendment laws (Labour, Cyber Protection, PDP, Commercial Court) with post-cutoff router fast-path",
+        "Completed 126-case production benchmark (73.8% pass, 94.4% citation grounding, 35.4s contract p50) + dev-time local Ollama quick evaluations",
+    ]},
     {"date": "2026-11-20", "version": "v1.0.0", "changes": [
         "Official submission: production-grade sovereign legal copilot & contract audit intelligence",
         "Applied comprehensive OWASP security hardening, rate-limiting, and regression test suite (202/202 passing)",
