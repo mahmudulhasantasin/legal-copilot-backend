@@ -53,9 +53,17 @@ async def get_enterprise_user(
     current_user: User = Depends(require_roles([UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER])),
     db: AsyncSession = Depends(get_db),
 ) -> Enterprise:
-    """Allows both Enterprise Admins and Members to read company data."""
+    """Allows approved Enterprise Admins and Members to read company data."""
     if not current_user.enterprise_id:
         raise HTTPException(400, "No enterprise linked to this account.")
+    if (
+        current_user.role == UserRole.ENTERPRISE_MEMBER
+        and current_user.member_approval_status != MemberApprovalStatus.APPROVED
+    ):
+        raise HTTPException(
+            403,
+            f"Membership status: {current_user.member_approval_status.value if current_user.member_approval_status else 'PENDING'}. Awaiting company admin approval.",
+        )
     ent = await db.scalar(
         select(Enterprise).where(Enterprise.id == current_user.enterprise_id)
     )

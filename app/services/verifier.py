@@ -144,6 +144,7 @@ class CitationVerifier:
         cited_cases = parsed_json.get("cited_cases", []) or []
 
         # 1. Prepare Context Strings from retrieved docs
+        statute_docs: List[Tuple[str, str]] = []
         statute_context = ""
         precedent_context = ""
         
@@ -157,7 +158,9 @@ class CitationVerifier:
             else:
                 act = str(doc.get("act", "")).lower()
                 sec = str(doc.get("section", "")).translate(BN_TO_EN_DIGITS).lower()
-                statute_context += f" {act} {sec} {text} "
+                doc_blob = f" {act} {sec} {text} "
+                statute_docs.append((act, doc_blob))
+                statute_context += doc_blob
 
         verified_sections = []
         all_sections_valid = True
@@ -205,9 +208,18 @@ class CitationVerifier:
             except Exception as e:
                 logger.warning(f"[MCP Verify] Failed (likely 502/Timeout). Falling back to local regex: {e}")
 
-        for (sec, _, sec_num_clean), remote_valid in zip(pending_sections, mcp_outcomes):
+        for (sec, act_name, sec_num_clean), remote_valid in zip(pending_sections, mcp_outcomes):
             if remote_valid is None:
-                is_valid = bool(re.search(rf"\b{re.escape(sec_num_clean)}\b", statute_context))
+                sec_pat = rf"\b{re.escape(sec_num_clean.lower())}\b"
+                act_tokens = [t for t in re.findall(r"[a-z0-9\u0980-\u09ff]{3,}", act_name.lower()) if t not in {"the", "act", "bangladesh", "code", "ordinance", "আইন"}]
+                if act_tokens and statute_docs:
+                    is_valid = any(
+                        any(tok in doc_act or tok in doc_blob for tok in act_tokens)
+                        and re.search(sec_pat, doc_blob)
+                        for doc_act, doc_blob in statute_docs
+                    )
+                else:
+                    is_valid = bool(re.search(sec_pat, statute_context))
             else:
                 is_valid = bool(remote_valid)
 

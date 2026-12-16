@@ -704,10 +704,14 @@ _ALLOWED_MCP_TABLES = {
     "docs_config",
 }
 _FORBIDDEN_SQL_RE = re.compile(
-    r"\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|execute|call|vacuum|pragma|attach|detach)\b",
+    r"\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|execute|call|vacuum|pragma|attach|detach|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|dblink|query_to_xml|lo_import|lo_export)\b",
     re.IGNORECASE,
 )
 _TABLE_REF_RE = re.compile(r"\b(?:from|join)\s+([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE)
+_FROM_COMMA_BLOCK_RE = re.compile(
+    r"\bfrom\s+([a-zA-Z_][a-zA-Z0-9_.]*(?:\s+(?:as\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?(?:\s*,\s*[a-zA-Z_][a-zA-Z0-9_.]*(?:\s+(?:as\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?)+)",
+    re.IGNORECASE,
+)
 _CTE_NAME_RE = re.compile(r"(?:\bwith|,)\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+as\s*\(", re.IGNORECASE)
 
 
@@ -724,16 +728,24 @@ def _validate_readonly_sql(sql: str) -> tuple[bool, str]:
     if first_word not in ("select", "with"):
         return False, "Only read-only SELECT queries are permitted."
     if _FORBIDDEN_SQL_RE.search(cleaned):
-        return False, "Write or DDL statements are not permitted."
+        return False, "Write, DDL, or restricted system-function statements are not permitted."
+    if re.search(r"\b(?:pg_catalog|information_schema)\b", cleaned, re.IGNORECASE):
+        return False, "System catalog schemas are not permitted."
 
     cte_aliases = {m.group(1).lower() for m in _CTE_NAME_RE.finditer(cleaned)}
     referenced = [m.group(1).split(".")[-1].lower() for m in _TABLE_REF_RE.finditer(cleaned)]
+    # Also extract comma-joined table names (e.g. "FROM contracts c, users u")
+    for block_match in _FROM_COMMA_BLOCK_RE.finditer(cleaned):
+        for item in block_match.group(1).split(","):
+            tok = item.strip().split()[0] if item.strip() else ""
+            if tok:
+                referenced.append(tok.split(".")[-1].lower())
     physical_refs = [t for t in referenced if t not in cte_aliases]
     if not physical_refs:
         return False, "Query must reference an allowed table."
     disallowed = [t for t in physical_refs if t not in _ALLOWED_MCP_TABLES]
     if disallowed:
-        return False, f"Access denied for table(s): {', '.join(disallowed)}."
+        return False, f"Access denied for table(s): {', '.join(sorted(set(disallowed)))}."
     return True, cleaned
 
 
@@ -757,8 +769,13 @@ async def query_supabase_readonly(sql: str, limit: int = 25) -> Dict[str, Any]:
     wrapped_sql = f"SELECT * FROM ({result_or_err}) AS _mcp_q LIMIT {safe_limit}"
     try:
         async with AsyncSessionLocal() as db:
-            res = await db.execute(text(wrapped_sql))
-            rows = [dict(row._mapping) for row in res.fetchall()]
+            async with db.begin():
+                bind = db.get_bind()
+                if bind is not None and getattr(bind.dialect, "name", "") == "postgresql":
+                    await db.execute(text("SET LOCAL TRANSACTION READ ONLY;"))
+                    await db.execute(text("SET LOCAL statement_timeout = '5000ms';"))
+                res = await db.execute(text(wrapped_sql))
+                rows = [dict(row._mapping) for row in res.fetchall()]
         return {"ok": True, "row_count": len(rows), "rows": rows}
     except Exception as exc:
         logger.error(f"[MCP Supabase] Read-only query failed: {exc}")

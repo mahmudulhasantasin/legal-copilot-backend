@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "engine_version": "1.0.0",
+  "initialization_status": "complete",
+  "baseline_commit": "b62960bdc971f08f960410c932bd6003fb08cc22",
+  "last_analyzed_commit": "b62960bdc971f08f960410c932bd6003fb08cc22",
+  "last_indexed_at": "2026-11-08T11:21:58+00:00",
+  "last_context_update": "2026-11-08T11:28:30+00:00",
+  "context_stale": false,
+  "tracked_file_count": 73,
+  "notes": [
+    "Initialization completed after full architectural analysis of FastAPI backend, RAG pipeline, Qdrant integration, and database models.",
+    "Serena MCP was not connected as a tool; code discovery performed via direct inspection."
+  ]
+}

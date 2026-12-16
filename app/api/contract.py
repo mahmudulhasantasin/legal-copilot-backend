@@ -22,7 +22,7 @@ from app.core.database import AsyncSessionLocal, get_db
 from app.core.uploads import read_upload_limited, validate_and_scan_upload
 from app.core.security import get_current_user, check_and_deduct_credits, refund_credits
 from app.core.pricing import get_audit_cost, get_service_cost, get_lawyer_verification_split
-from app.models.user import User, UserRole, CreditTxType
+from app.models.user import User, UserRole, CreditTxType, MemberApprovalStatus
 from app.models.lawyer import LawyerProfile           # ✅ NEW — for GET /{id}
 from app.models.memo import Contract, ContractMemo, RiskLevel, HITLStatus
 from app.models.playbook import CompanyPlaybook
@@ -1373,6 +1373,17 @@ async def request_lawyer_verification(
     )
 
 
+def _is_approved_enterprise_colleague(current_user: User, contract_enterprise_id: Optional[int]) -> bool:
+    """True only for an ENTERPRISE_ADMIN or an APPROVED ENTERPRISE_MEMBER in the same enterprise."""
+    if current_user.enterprise_id is None or contract_enterprise_id != current_user.enterprise_id:
+        return False
+    if current_user.role == UserRole.ENTERPRISE_ADMIN:
+        return True
+    if current_user.role == UserRole.ENTERPRISE_MEMBER:
+        return current_user.member_approval_status == MemberApprovalStatus.APPROVED
+    return False
+
+
 @router.get("/history", response_model=List[dict])
 async def get_my_contracts(
     limit: int = 50,
@@ -1385,7 +1396,13 @@ async def get_my_contracts(
         Contract.deleted_at == None
     )
 
-    if current_user.is_enterprise_user and current_user.enterprise_id:
+    if current_user.enterprise_id and (
+        current_user.role == UserRole.ENTERPRISE_ADMIN
+        or (
+            current_user.role == UserRole.ENTERPRISE_MEMBER
+            and current_user.member_approval_status == MemberApprovalStatus.APPROVED
+        )
+    ):
         stmt = select(Contract, ContractMemo).join(ContractMemo).where(
             or_(
                 Contract.user_id == current_user.id,
@@ -1476,13 +1493,9 @@ async def get_download_url(
 
     contract, memo = row
 
-    # ✅ SEC-BOLA-01: explicit access check: owner, enterprise, assigned lawyer, or admin
+    # ✅ SEC-BOLA-01: explicit access check: owner, approved enterprise colleague, assigned lawyer, or admin
     is_owner = contract.user_id == current_user.id
-    is_same_enterprise = (
-        current_user.enterprise_id is not None
-        and contract.enterprise_id == current_user.enterprise_id
-        and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
-    )
+    is_same_enterprise = _is_approved_enterprise_colleague(current_user, contract.enterprise_id)
     is_assigned_lawyer = _is_assigned_lawyer_for_memo(current_user, memo)
     is_admin = current_user.role == UserRole.ADMIN
 
@@ -1536,13 +1549,9 @@ async def get_contract_detail(
 
     contract, memo = row
 
-    # ── Access check: owner, same-enterprise user, assigned lawyer, or admin ──
+    # ── Access check: owner, approved same-enterprise user, assigned lawyer, or admin ──
     is_owner = contract.user_id == current_user.id
-    is_same_enterprise = (
-        current_user.enterprise_id is not None
-        and contract.enterprise_id == current_user.enterprise_id
-        and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
-    )
+    is_same_enterprise = _is_approved_enterprise_colleague(current_user, contract.enterprise_id)
     is_assigned_lawyer = _is_assigned_lawyer_for_memo(current_user, memo)
     is_admin = current_user.role == UserRole.ADMIN
     if not (is_owner or is_same_enterprise or is_assigned_lawyer or is_admin):
@@ -1602,11 +1611,7 @@ async def create_contract_share_link(
     contract, _ = row
 
     is_owner = contract.user_id == current_user.id
-    is_same_enterprise = (
-        current_user.enterprise_id is not None
-        and contract.enterprise_id == current_user.enterprise_id
-        and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
-    )
+    is_same_enterprise = _is_approved_enterprise_colleague(current_user, contract.enterprise_id)
     if not (is_owner or is_same_enterprise or current_user.role == UserRole.ADMIN):
         raise HTTPException(403, "Access denied.")
 
@@ -1648,13 +1653,9 @@ async def download_contract_redline_docx(
 
     contract, memo = row
 
-    # Access check: owner, same-enterprise, assigned lawyer, or admin
+    # Access check: owner, approved same-enterprise, assigned lawyer, or admin
     is_owner = contract.user_id == current_user.id
-    is_same_enterprise = (
-        current_user.enterprise_id is not None
-        and contract.enterprise_id == current_user.enterprise_id
-        and current_user.role in (UserRole.ENTERPRISE_ADMIN, UserRole.ENTERPRISE_MEMBER)
-    )
+    is_same_enterprise = _is_approved_enterprise_colleague(current_user, contract.enterprise_id)
     is_assigned_lawyer = _is_assigned_lawyer_for_memo(current_user, memo)
     is_admin = current_user.role == UserRole.ADMIN
 

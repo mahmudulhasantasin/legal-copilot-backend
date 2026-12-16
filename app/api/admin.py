@@ -725,7 +725,9 @@ async def mark_withdrawal_paid(
 ):
     """Admin confirms bKash sent. Records TrxID for audit."""
     w = await db.scalar(
-        select(WithdrawalRequest).where(WithdrawalRequest.id == withdrawal_id)
+        select(WithdrawalRequest)
+        .where(WithdrawalRequest.id == withdrawal_id)
+        .with_for_update()
     )
     if not w:
         raise HTTPException(404, "Not found.")
@@ -740,7 +742,9 @@ async def mark_withdrawal_paid(
 
     # Track lifetime withdrawn
     profile = await db.scalar(
-        select(LawyerProfile).where(LawyerProfile.id == w.lawyer_id)
+        select(LawyerProfile)
+        .where(LawyerProfile.id == w.lawyer_id)
+        .with_for_update()
     )
     if profile:
         profile.total_withdrawn += w.amount_bdt
@@ -762,7 +766,9 @@ async def reject_withdrawal(
     db: AsyncSession = Depends(get_db),
 ):
     w = await db.scalar(
-        select(WithdrawalRequest).where(WithdrawalRequest.id == withdrawal_id)
+        select(WithdrawalRequest)
+        .where(WithdrawalRequest.id == withdrawal_id)
+        .with_for_update()
     )
     if not w:
         raise HTTPException(404, "Not found.")
@@ -772,7 +778,9 @@ async def reject_withdrawal(
     # If already approved, refund the held amount back to lawyer wallet
     if w.status == WithdrawalStatus.APPROVED:
         profile = await db.scalar(
-            select(LawyerProfile).where(LawyerProfile.id == w.lawyer_id)
+            select(LawyerProfile)
+            .where(LawyerProfile.id == w.lawyer_id)
+            .with_for_update()
         )
         if profile:
             profile.wallet_balance += w.amount_bdt

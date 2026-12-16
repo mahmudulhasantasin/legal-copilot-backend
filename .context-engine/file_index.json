@@ -1,0 +1,526 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-08T13:34:20+00:00",
+  "root": "C:\\Users\\tasin\\Downloads\\test\\legal-copilot-backend",
+  "file_count": 74,
+  "files": [
+    {
+      "path": ".dockerignore",
+      "extension": "",
+      "size_bytes": 384,
+      "sha256": "5033e3679b98ff35a00b17db86f362609c7749bbd26309dfc653d63fea9eee91",
+      "modified_at": "2026-10-18T09:57:35+00:00"
+    },
+    {
+      "path": ".gitignore",
+      "extension": "",
+      "size_bytes": 1628,
+      "sha256": "1668e2ccd94372382192dbf1b18478d40df1e1fceab49bcc6ed2b1f86046a866",
+      "modified_at": "2026-10-18T08:50:15+00:00"
+    },
+    {
+      "path": "AGENTS.md",
+      "extension": ".md",
+      "size_bytes": 2026,
+      "sha256": "d05640181b50134fd208d022f974971a56637512cb413b8502f177179b0d8e8f",
+      "modified_at": "2026-11-08T11:12:39+00:00"
+    },
+    {
+      "path": "Dockerfile",
+      "extension": "",
+      "size_bytes": 677,
+      "sha256": "fc97de760e09a6b90da87c2eb70b45d182a9172e3a33fc8d5d5cd60586830be8",
+      "modified_at": "2026-10-18T09:56:02+00:00"
+    },
+    {
+      "path": "README.md",
+      "extension": ".md",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modified_at": "2026-10-10T13:54:24+00:00"
+    },
+    {
+      "path": "SECURITY_AUDIT_REPORT.md",
+      "extension": ".md",
+      "size_bytes": 21483,
+      "sha256": "35665627b4f4fb4a32928fab59cc3fb2e73eb659782a7744ccccd41e0a351104",
+      "modified_at": "2026-11-08T13:23:15+00:00"
+    },
+    {
+      "path": "act_aliases.json",
+      "extension": ".json",
+      "size_bytes": 523644,
+      "sha256": "3d6ab6b78a864a360dce81673cb6b55d842559d46814cbd8d3f2088ff1d84c9f",
+      "modified_at": "2026-10-21T16:55:30+00:00"
+    },
+    {
+      "path": "demo_emails.log",
+      "extension": ".log",
+      "size_bytes": 240,
+      "sha256": "31e0d9f2d919f02cc106838a982545640bc707f194ee50c5081c136dd8a78cee",
+      "modified_at": "2026-10-17T15:20:20+00:00"
+    },
+    {
+      "path": "pytest.ini",
+      "extension": ".ini",
+      "size_bytes": 62,
+      "sha256": "ea3ce5119c10cda24f113ad6e017355ed0a0f48730d913d201bf623bd1bc0549",
+      "modified_at": "2026-10-08T17:14:47+00:00"
+    },
+    {
+      "path": "requirements.txt",
+      "extension": ".txt",
+      "size_bytes": 988,
+      "sha256": "1d99e23329123d89642ca5a81501e76d88c31711862c9a830dd21df072675794",
+      "modified_at": "2026-10-25T14:37:53+00:00"
+    },
+    {
+      "path": "token.json",
+      "extension": ".json",
+      "size_bytes": 740,
+      "sha256": "2f97d15a9ef55a27dab4824053d3a2e2bcf2acb73860552ee9a47837e0b71865",
+      "modified_at": "2026-10-25T15:03:04+00:00"
+    },
+    {
+      "path": ".agents/mcp_config.json",
+      "extension": ".json",
+      "size_bytes": 239,
+      "sha256": "1653a731c9283d4e4471a0a51b37bcd3137ec92ded8ca704a4b8b9f9618173bf",
+      "modified_at": "2026-11-08T11:12:39+00:00"
+    },
+    {
+      "path": ".agents/skills/incremental-context/SKILL.md",
+      "extension": ".md",
+      "size_bytes": 9193,
+      "sha256": "02e228d48a6e03fee23cb22e45cd86788d0519d7a5dc186bb37a3215223cd4fb",
+      "modified_at": "2026-11-08T11:12:39+00:00"
+    },
+    {
+      "path": ".agents/skills/incremental-context/references/context-schema.md",
+      "extension": ".md",
+      "size_bytes": 918,
+      "sha256": "0a56e827f19944b9c2cd300bd9eef01e7a3224f9bc6b787fe521d1c0b09ed5fd",
+      "modified_at": "2026-11-08T11:12:39+00:00"
+    },
+    {
+      "path": ".agents/skills/incremental-context/references/incremental-mode.md",
+      "extension": ".md",
+      "size_bytes": 676,
+      "sha256": "f98fa6da96845fed03995197de530b937e3dd4eea33c3b88de5b15f4f8807690",
+      "modified_at": "2026-11-08T11:12:39+00:00"
+    },
+    {
+      "path": ".agents/skills/incremental-context/references/initialization.md",
+      "extension": ".md",
+      "size_bytes": 1367,
+      "sha256": "4abdd4cfda8acd4b31bdfafbf15f54f2c9f120b89fddd9f985b3c13f5951585b",
+      "modified_at": "2026-11-08T11:12:39+00:00"
+    },
+    {
+      "path": "app/__init__.py",
+      "extension": ".py",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modified_at": "2026-10-08T09:04:19+00:00"
+    },
+    {
+      "path": "app/config.py",
+      "extension": ".py",
+      "size_bytes": 3382,
+      "sha256": "f1fc0e97ff559168f224889e4e4fcb0bf08a81e1281fff82a44074c0370da710",
+      "modified_at": "2026-11-08T13:04:37+00:00"
+    },
+    {
+      "path": "app/main.py",
+      "extension": ".py",
+      "size_bytes": 7186,
+      "sha256": "bdac073b1c6dbdad8b11e2c833ad11f562e49ff83c98daf3e0c2243370099ee1",
+      "modified_at": "2026-11-02T06:10:09+00:00"
+    },
+    {
+      "path": "app/agents/__init__.py",
+      "extension": ".py",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modified_at": "2026-10-08T09:04:19+00:00"
+    },
+    {
+      "path": "app/agents/contract_graph.py",
+      "extension": ".py",
+      "size_bytes": 2507,
+      "sha256": "fcfe6ec30b4ddad39e220ef77020201d141b8baa150469a5ebb8a18e2bf3937e",
+      "modified_at": "2026-10-18T04:38:45+00:00"
+    },
+    {
+      "path": "app/agents/nodes.py",
+      "extension": ".py",
+      "size_bytes": 4176,
+      "sha256": "d08f3e21861d3b13452649cdaa09ad21b878b956a5090902b907c6165221704e",
+      "modified_at": "2026-10-19T16:14:52+00:00"
+    },
+    {
+      "path": "app/agents/prompts.py",
+      "extension": ".py",
+      "size_bytes": 7291,
+      "sha256": "a48fa01bf6e80d23f168f50e398af194c4de4619d535f9e43b43f6fdba8a29bc",
+      "modified_at": "2026-10-23T09:09:24+00:00"
+    },
+    {
+      "path": "app/agents/qa_graph.py",
+      "extension": ".py",
+      "size_bytes": 23463,
+      "sha256": "1467b11eb0372c1e11ceb334c6018782e5bd6f11fc5c878d793ffa0358fdaf49",
+      "modified_at": "2026-11-08T13:05:05+00:00"
+    },
+    {
+      "path": "app/agents/state.py",
+      "extension": ".py",
+      "size_bytes": 1911,
+      "sha256": "eede9bf82157d24233c0e0a8a5cc56f7b024e691c64d158d2cb3f2f219f62f38",
+      "modified_at": "2026-10-21T14:29:35+00:00"
+    },
+    {
+      "path": "app/api/__init__.py",
+      "extension": ".py",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modified_at": "2026-10-09T17:01:48+00:00"
+    },
+    {
+      "path": "app/api/admin.py",
+      "extension": ".py",
+      "size_bytes": 37241,
+      "sha256": "daf5522ff64c2e7cdf3db90f62c5a2c7225a0153b9065ad925f6a9ae59caab3a",
+      "modified_at": "2026-10-21T07:07:05+00:00"
+    },
+    {
+      "path": "app/api/auth.py",
+      "extension": ".py",
+      "size_bytes": 26923,
+      "sha256": "ed59dae16c38330c59848ecf0f732baeaa9a707ab37f662ef5378a257543d056",
+      "modified_at": "2026-10-26T18:46:13+00:00"
+    },
+    {
+      "path": "app/api/chat.py",
+      "extension": ".py",
+      "size_bytes": 20241,
+      "sha256": "230cc4dcfae1e57f2696c50562f9a58e7400cc80bedab2ac7db9fe09cc0d3145",
+      "modified_at": "2026-11-02T05:15:44+00:00"
+    },
+    {
+      "path": "app/api/company.py",
+      "extension": ".py",
+      "size_bytes": 34053,
+      "sha256": "2972f572536ef3f9fc61948406512369420803a392f450f4d964162c133f8895",
+      "modified_at": "2026-10-26T18:19:42+00:00"
+    },
+    {
+      "path": "app/api/contract.py",
+      "extension": ".py",
+      "size_bytes": 20887,
+      "sha256": "e5162d0d2d5a397ce52bffb53e32a90809b07b7967d4ed53bbb4d00e4a6dc568",
+      "modified_at": "2026-11-02T05:17:17+00:00"
+    },
+    {
+      "path": "app/api/lawyer.py",
+      "extension": ".py",
+      "size_bytes": 17895,
+      "sha256": "7c1e525aaca2ef2ff0c3cfb6a41d2edd7f71b71894c4a73efe020a63e0e42699",
+      "modified_at": "2026-11-02T05:19:46+00:00"
+    },
+    {
+      "path": "app/api/payments.py",
+      "extension": ".py",
+      "size_bytes": 21880,
+      "sha256": "e817e8aa1a2082afe0e4cbdfe57b34fbe75b6f16a5a395deb6078627c84fc451",
+      "modified_at": "2026-10-18T07:21:42+00:00"
+    },
+    {
+      "path": "app/api/platform.py",
+      "extension": ".py",
+      "size_bytes": 7266,
+      "sha256": "8e9510b6a8f6a5385cf97256884b3a7f496058ca64eab389c186a2fc2a6c28e0",
+      "modified_at": "2026-11-02T05:29:25+00:00"
+    },
+    {
+      "path": "app/api/settings.py",
+      "extension": ".py",
+      "size_bytes": 12702,
+      "sha256": "e732574c7a7b772173df93ff4089d927e8b2682411b5f9d9efec6314c93df628",
+      "modified_at": "2026-10-26T18:30:40+00:00"
+    },
+    {
+      "path": "app/core/__init__.py",
+      "extension": ".py",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modified_at": "2026-10-09T07:23:25+00:00"
+    },
+    {
+      "path": "app/core/database.py",
+      "extension": ".py",
+      "size_bytes": 1682,
+      "sha256": "ff6d066378cc511a225cfeeda3dc40215957a1b2eccca5f94ca28a341c809ee7",
+      "modified_at": "2026-10-13T08:48:54+00:00"
+    },
+    {
+      "path": "app/core/pricing.py",
+      "extension": ".py",
+      "size_bytes": 10696,
+      "sha256": "2a40f2a6a090e86ac270b1217003e9ee236024e6b5fb0e91ff65671002ba6353",
+      "modified_at": "2026-10-16T17:56:34+00:00"
+    },
+    {
+      "path": "app/core/security.py",
+      "extension": ".py",
+      "size_bytes": 16967,
+      "sha256": "19f84fbc904f12e630376af6850a63ef03fef1ea5a796aca716a876980048330",
+      "modified_at": "2026-10-26T17:24:10+00:00"
+    },
+    {
+      "path": "app/core/tier_limits.py",
+      "extension": ".py",
+      "size_bytes": 3300,
+      "sha256": "32bd04c679af5d6d84d420d760738ab3630d1a4fa2fc63ccde3dd4996c58b807",
+      "modified_at": "2026-11-08T13:33:41+00:00"
+    },
+    {
+      "path": "app/models/__init__.py",
+      "extension": ".py",
+      "size_bytes": 3617,
+      "sha256": "8aa821208b2e991ec029bdc5113a5793d096d451eea047e3cf50c52f60b2c73b",
+      "modified_at": "2026-11-02T05:11:20+00:00"
+    },
+    {
+      "path": "app/models/audit.py",
+      "extension": ".py",
+      "size_bytes": 8809,
+      "sha256": "8807c77840624eb65bb61d3b5df9ba8306ef0917c4744d89034178819622b183",
+      "modified_at": "2026-10-17T05:19:49+00:00"
+    },
+    {
+      "path": "app/models/chat.py",
+      "extension": ".py",
+      "size_bytes": 7530,
+      "sha256": "cd3611effbab31d85e60e88f3cfaffd20b39cdc8d8774e7eb89cf43452dc2c4f",
+      "modified_at": "2026-10-21T15:56:34+00:00"
+    },
+    {
+      "path": "app/models/lawyer.py",
+      "extension": ".py",
+      "size_bytes": 6080,
+      "sha256": "e30244d00fb423267426656278ab07ffb89a37e160e169a810a5a868a5af1ed8",
+      "modified_at": "2026-10-26T18:29:33+00:00"
+    },
+    {
+      "path": "app/models/memo.py",
+      "extension": ".py",
+      "size_bytes": 12486,
+      "sha256": "36ddd8362f06d9f9407d4a620d4160fbdf13f07b689f3bac2ef7971611378fc3",
+      "modified_at": "2026-10-16T16:33:42+00:00"
+    },
+    {
+      "path": "app/models/metrics.py",
+      "extension": ".py",
+      "size_bytes": 1296,
+      "sha256": "0aa21c2e79986c774bb1274ba7242a6581934885a279e895d918a72965765518",
+      "modified_at": "2026-11-02T05:07:59+00:00"
+    },
+    {
+      "path": "app/models/playbook.py",
+      "extension": ".py",
+      "size_bytes": 6642,
+      "sha256": "2151d72224d0bc3c454059a53a5682151ebc9da7031f58fa5d874e93027d0af0",
+      "modified_at": "2026-10-18T05:06:34+00:00"
+    },
+    {
+      "path": "app/models/user.py",
+      "extension": ".py",
+      "size_bytes": 11743,
+      "sha256": "fec3bd26cceb5deb3d0d98e6359ef8558562b8a53bff86902de633e78fbfbb7e",
+      "modified_at": "2026-10-20T15:18:00+00:00"
+    },
+    {
+      "path": "app/services/__init__.py",
+      "extension": ".py",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modified_at": "2026-10-08T09:04:19+00:00"
+    },
+    {
+      "path": "app/services/cron.py",
+      "extension": ".py",
+      "size_bytes": 5055,
+      "sha256": "ae3c90ea32fca32392fb3958a6535e3f8ae0a231b30e67b5f465b4300a562f0b",
+      "modified_at": "2026-10-17T04:05:59+00:00"
+    },
+    {
+      "path": "app/services/email_service.py",
+      "extension": ".py",
+      "size_bytes": 14513,
+      "sha256": "c15a3ed8d084d96d72d029d3c8e974dff00f4e128560f17472f5aa14cea09e69",
+      "modified_at": "2026-10-21T04:41:39+00:00"
+    },
+    {
+      "path": "app/services/ingestion.py",
+      "extension": ".py",
+      "size_bytes": 7969,
+      "sha256": "4d5f4b65192dd0e4563aa77cd3bcb5f56253a9dca513efe8b49272e2da788b3d",
+      "modified_at": "2026-10-19T16:15:18+00:00"
+    },
+    {
+      "path": "app/services/lawyer_assignment.py",
+      "extension": ".py",
+      "size_bytes": 7681,
+      "sha256": "409d1404494a4418c6d7939a31f47c7eb41e3258a91cbf82771884d526211d06",
+      "modified_at": "2026-10-17T05:17:11+00:00"
+    },
+    {
+      "path": "app/services/legal_normalizer.py",
+      "extension": ".py",
+      "size_bytes": 6032,
+      "sha256": "e57ecf92c13a58beefdded95c34ab327d1ebf2db39997706c319b3a815b0a4f8",
+      "modified_at": "2026-10-21T15:14:29+00:00"
+    },
+    {
+      "path": "app/services/llm_provider.py",
+      "extension": ".py",
+      "size_bytes": 4573,
+      "sha256": "c47a7f3db32f8c891d0bb107951bf7c05c01385fac5ce9e0ab74a97ed47674be",
+      "modified_at": "2026-10-23T09:32:04+00:00"
+    },
+    {
+      "path": "app/services/mcp_server.py",
+      "extension": ".py",
+      "size_bytes": 10261,
+      "sha256": "a5a23c6101f0e77ba4622961146e6fa5726e54726f73702b69b49a4b5b827d55",
+      "modified_at": "2026-10-21T15:16:15+00:00"
+    },
+    {
+      "path": "app/services/metrics.py",
+      "extension": ".py",
+      "size_bytes": 7532,
+      "sha256": "d13e9e4ddc51f7e3e4f534568b73b8a1e6fb3e27544a344e0abf8f61840ee0bc",
+      "modified_at": "2026-11-02T05:13:59+00:00"
+    },
+    {
+      "path": "app/services/playbook_parser.py",
+      "extension": ".py",
+      "size_bytes": 3142,
+      "sha256": "1376a45a81e56e5732c745a4e66a3664254d262b10732587a91a496ca7ac1513",
+      "modified_at": "2026-10-23T05:47:25+00:00"
+    },
+    {
+      "path": "app/services/query_analyzer.py",
+      "extension": ".py",
+      "size_bytes": 7968,
+      "sha256": "1232a7cf6fcc08dc4aa3726c3ac359443cb91daaa00e9fd94ca49b85d4c476e8",
+      "modified_at": "2026-10-22T12:47:23+00:00"
+    },
+    {
+      "path": "app/services/retriever.py",
+      "extension": ".py",
+      "size_bytes": 10016,
+      "sha256": "6837126c2a9a41100bc3f0c6f957a128c49f1fcc3c0518369e7e793cef9fe89a",
+      "modified_at": "2026-10-22T12:48:55+00:00"
+    },
+    {
+      "path": "app/services/vector_store.py",
+      "extension": ".py",
+      "size_bytes": 2755,
+      "sha256": "b2cd43966d7fde8d41eeb93f63eb8d6b3b197d3d1551630aa02a95e5ecfe5ef9",
+      "modified_at": "2026-10-19T16:11:16+00:00"
+    },
+    {
+      "path": "app/services/verifier.py",
+      "extension": ".py",
+      "size_bytes": 7535,
+      "sha256": "c0066bbf2af5b41239f78fc4e9dfc27130b1d81b5404f50d4a8edf9f87e3ee2b",
+      "modified_at": "2026-11-08T13:05:35+00:00"
+    },
+    {
+      "path": "scripts/init_db.py",
+      "extension": ".py",
+      "size_bytes": 679,
+      "sha256": "e89b9ea2a6925397820eea80ee7efe08c597e2179410fdb0a982848787018a99",
+      "modified_at": "2026-10-12T17:45:25+00:00"
+    },
+    {
+      "path": "scripts/reingest_small.py",
+      "extension": ".py",
+      "size_bytes": 6012,
+      "sha256": "7c88abe6d2859989da3cf7852bf844980a0c0d987cae695465e045353189fb26",
+      "modified_at": "2026-10-18T11:45:33+00:00"
+    },
+    {
+      "path": "scripts/benchmark/run_benchmark.py",
+      "extension": ".py",
+      "size_bytes": 12,
+      "sha256": "94e4e0131f8110b84ec984e4a4c4c3967a99318633032529f7d7f0002cdfbd4c",
+      "modified_at": "2026-11-08T11:01:13+00:00"
+    },
+    {
+      "path": "scripts/benchmark/datasets/contract_cases.json",
+      "extension": ".json",
+      "size_bytes": 13,
+      "sha256": "3312164ce55dcccb8f539bed4431d5ab57d413e6169b46f6ab25001bb64b7c02",
+      "modified_at": "2026-11-08T11:02:14+00:00"
+    },
+    {
+      "path": "scripts/benchmark/datasets/hallucination_cases.json",
+      "extension": ".json",
+      "size_bytes": 12,
+      "sha256": "60ac88778a2e27f7987d1734f366ce0c6e71cd35f3c274508a6212786315c105",
+      "modified_at": "2026-11-08T11:02:01+00:00"
+    },
+    {
+      "path": "scripts/benchmark/datasets/rag_cases.json",
+      "extension": ".json",
+      "size_bytes": 13,
+      "sha256": "3312164ce55dcccb8f539bed4431d5ab57d413e6169b46f6ab25001bb64b7c02",
+      "modified_at": "2026-11-08T11:02:23+00:00"
+    },
+    {
+      "path": "scripts/benchmark/evaluators/__init__.py",
+      "extension": ".py",
+      "size_bytes": 12,
+      "sha256": "94e4e0131f8110b84ec984e4a4c4c3967a99318633032529f7d7f0002cdfbd4c",
+      "modified_at": "2026-11-08T11:01:42+00:00"
+    },
+    {
+      "path": "scripts/benchmark/evaluators/contract_evaluator.py",
+      "extension": ".py",
+      "size_bytes": 12,
+      "sha256": "94e4e0131f8110b84ec984e4a4c4c3967a99318633032529f7d7f0002cdfbd4c",
+      "modified_at": "2026-11-08T11:01:37+00:00"
+    },
+    {
+      "path": "scripts/benchmark/evaluators/hallucination_evaluator.py",
+      "extension": ".py",
+      "size_bytes": 12,
+      "sha256": "94e4e0131f8110b84ec984e4a4c4c3967a99318633032529f7d7f0002cdfbd4c",
+      "modified_at": "2026-11-08T11:01:31+00:00"
+    },
+    {
+      "path": "scripts/benchmark/evaluators/pdf_evaluator.py",
+      "extension": ".py",
+      "size_bytes": 12,
+      "sha256": "94e4e0131f8110b84ec984e4a4c4c3967a99318633032529f7d7f0002cdfbd4c",
+      "modified_at": "2026-11-08T11:01:27+00:00"
+    },
+    {
+      "path": "scripts/benchmark/evaluators/performance_evaluater.py",
+      "extension": ".py",
+      "size_bytes": 12,
+      "sha256": "94e4e0131f8110b84ec984e4a4c4c3967a99318633032529f7d7f0002cdfbd4c",
+      "modified_at": "2026-11-08T11:01:03+00:00"
+    },
+    {
+      "path": "scripts/benchmark/evaluators/rag_evaluator.py",
+      "extension": ".py",
+      "size_bytes": 12,
+      "sha256": "94e4e0131f8110b84ec984e4a4c4c3967a99318633032529f7d7f0002cdfbd4c",
+      "modified_at": "2026-11-08T11:01:20+00:00"
+    }
+  ]
+}

@@ -345,7 +345,7 @@ async def get_architecture(
 @router.get("/config")
 async def get_config(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: get current docs configuration."""
     cfg = await _get_config(db)
@@ -363,7 +363,7 @@ async def get_config(
 async def update_config(
     body: DocsConfigUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: update visibility and/or schedule."""
     cfg = await _get_config(db)
@@ -412,7 +412,7 @@ async def update_config(
 async def update_content(
     body: DocsContentUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: update editable content sections (pitch deck, tech docs, etc.)."""
     cfg = await _get_config(db)
@@ -461,7 +461,7 @@ def _append_version(cfg: DocsConfig, user: Optional[User]) -> None:
 @router.get("/draft")
 async def get_draft(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: get the saved (not yet published) draft."""
     cfg = await _get_config(db)
@@ -473,7 +473,7 @@ async def get_draft(
 async def save_draft(
     body: DocsDraftUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: save content edits as a draft. Nothing goes live until /publish."""
     cfg = await _get_config(db)
@@ -488,7 +488,7 @@ async def save_draft(
 @router.delete("/draft")
 async def discard_draft(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: discard the saved draft (live content is untouched)."""
     cfg = await _get_config(db)
@@ -500,7 +500,7 @@ async def discard_draft(
 @router.post("/publish")
 async def publish_draft(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: apply the saved draft to the live page and record a version."""
     cfg = await _get_config(db)
@@ -527,7 +527,7 @@ async def publish_draft(
 @router.get("/versions")
 async def list_versions(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: list content version snapshots (newest first)."""
     cfg = await _get_config(db)
@@ -542,7 +542,7 @@ async def list_versions(
 async def restore_version(
     version_index: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: roll the live content back to a stored version snapshot."""
     cfg = await _get_config(db)
@@ -621,7 +621,7 @@ async def export_markdown(
 @router.get("/admin/team")
 async def get_admin_team(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: get all team members (regardless of docs visibility)."""
     result = await db.execute(
@@ -650,7 +650,7 @@ async def get_admin_team(
 async def add_team_member(
     body: TeamMemberCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: add a new team member."""
     member = DocsTeamMember(
@@ -674,7 +674,7 @@ async def update_team_member(
     member_id: int,
     body: TeamMemberUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: update an existing team member."""
     result = await db.execute(select(DocsTeamMember).where(DocsTeamMember.id == member_id))
@@ -693,7 +693,7 @@ async def update_team_member(
 async def delete_team_member(
     member_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    current_user: User = Depends(require_roles([UserRole.ADMIN])),
 ):
     """Admin: remove a team member."""
     result = await db.execute(select(DocsTeamMember).where(DocsTeamMember.id == member_id))

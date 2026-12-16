@@ -81,10 +81,10 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
     "traction": {
         "headline": "Real numbers, zero mocks",
         "points": [
-            "Contract Audit benchmark: 33/36 (91.7%) with 100% provision recall on the gold set.",
+            "Contract Audit benchmark: 77.8% pass rate (28/36), 91.7% overall risk accuracy (33/36), 100% domain accuracy and 100% playbook detection on the 126-case suite.",
             "RAG benchmark (126-case suite, 2026-12-11): Act Hit@K 90.4%, MRR 0.8418, citation grounding 94.4%; Bengali alias resolution included in gold set.",
             "Prompt-injection defense: 100% on the 126-case benchmark \u2014 out-of-scope and fabricated-section attacks deterministically blocked/abstained.",
-            "Full backend test suite: 198 unit and integration tests passing, including security regression tests.",
+            "Full backend test suite: 202 unit and integration tests passing, including security regression tests.",
             "38,378 Bangladesh statutes ingested; payments engine (SSLCommerz + ledger) fully built and deployed.",
         ],
     },
@@ -134,16 +134,16 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         "core_use_cases": ["Ask a legal question with statute citations", "Audit a contract PDF for risky/missing clauses", "Get a lawyer to countersign an AI audit", "Buy credits and manage enterprise teams"],
     },
     "feature_matrix": [
-        {"name": "AI Contract Audit (PDF → severity-ranked findings)", "status": "LIVE", "note": "91.7% gold-set accuracy, 100% provision recall"},
+        {"name": "AI Contract Audit (PDF → severity-ranked findings)", "status": "LIVE", "note": "77.8% pass rate (28/36), 91.7% risk accuracy, 100% playbook detection"},
         {"name": "Grounded Legal Chat (RAG over 1,384 Acts)", "status": "LIVE", "note": "Act Hit@K 90.4%, MRR 0.8418, citation grounding 94.4%"},
         {"name": "Lawyer Research Mode (doctrinal persona + case-law search)", "status": "LIVE", "note": "Live A/B verified; doctrine/precedent triggers wired"},
         {"name": "HITL Lawyer Marketplace (audit countersigning)", "status": "LIVE", "note": "SLA cron + inquiry flow"},
         {"name": "Credits & Payments (SSLCommerz: cards/bKash/Nagad/Rocket)", "status": "LIVE", "note": "Callbacks, IPN, ledger, fulfilment, expiry cron"},
-        {"name": "Legal MCP Server (3 tools: acts, sections, case-law)", "status": "LIVE", "note": "FastMCP; retry ladder survives SSE disconnects"},
+        {"name": "Legal MCP Server (8 public legal tools + 3 gated internal)", "status": "LIVE", "note": "FastMCP Streamable HTTP (MCP SDK 1.30); retry ladder survives proxy disconnects"},
         {"name": "Live Metrics Page (metric_events)", "status": "LIVE", "note": "Benchmark runs stream to live DB events"},
         {"name": "Enterprise Workspaces & Playbooks", "status": "LIVE", "note": "Shared audits, quotas, approvals"},
         {"name": "Deterministic Hallucination Guards", "status": "LIVE", "note": "Foreign-jurisdiction router + non-existent-section absence guard"},
-        {"name": "OCR Ingest (scanned PDFs)", "status": "BETA", "note": "12/13 gold cases; one known table-PDF defect"},
+        {"name": "OCR Ingest (scanned PDFs)", "status": "BETA", "note": "16/17 gold cases (94.1%); one known table-PDF defect (OCR-SCAN-008)"},
         {"name": "India / Pakistan / UAE jurisdictions", "status": "PLANNED", "note": "Q1-Q3 2027 — data ingestion only"},
     ],
     "architecture_mermaid": """flowchart LR
@@ -156,13 +156,13 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     API --> DOCS[/docs Module - this page/]
     CHAT --> RET[H Hybrid 2-path Retriever]
     RET --> Q[(Qdrant Cloud - e5-small)]
-    RET --> PG[(Supabase PostgreSQL - 3547 acts)]
-    CHAT --> LLM[LLM Ladder - Gemini -> OpenRouter -> Groq]
+    RET --> PG[(Supabase PostgreSQL - 1384 acts)]
+    CHAT --> LLM[LLM Ladder - Gemini -> OpenRouter -> Groq -> ZAI]
     AUDIT --> LLM
     PAY --> PG
     LAW --> PG
     DOCS --> PG
-    MCP[Legal MCP Server - FastMCP x3 tools] --> RET""",
+    MCP[Legal MCP Server - FastMCP 8 public tools] --> RET""",
     "dataflow_mermaid": """flowchart LR
     IN[Input: question or PDF] --> PRE[Language detect + route guard]
     PRE -->|chat| RET2[Hybrid retrieval: acts + case-law]
@@ -179,7 +179,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         {"layer": "Data", "items": "Supabase PostgreSQL, Qdrant Cloud (e5-small inference), 3,791-alias / 1,384-act index (38,378 sections)"},
         {"layer": "Payments", "items": "SSLCommerz (cards, bKash, Nagad, Rocket, NetBanking), credit ledger + expiry cron"},
         {"layer": "Infra", "items": "Render (auto-deploy on push), health checks ping DB + vector store"},
-        {"layer": "Integrations", "items": "MCP server (FastMCP, 3 tools), email OTP, cron scheduler"},
+        {"layer": "Integrations", "items": "MCP server (FastMCP, 8 public + 3 gated internal tools), email OTP, cron scheduler"},
     ],
     "api_docs": [
         {"group": "Auth", "endpoints": "POST /api/auth/register/email · /verify-otp · /login · /forgot-password", "auth": "JWT + token_version revocation"},
@@ -239,7 +239,7 @@ DEFAULT_ROADMAP: Dict[str, Any] = {
 DEFAULT_CHANGELOG: List[Dict[str, Any]] = [
     {"date": "2026-11-20", "version": "v1.0.0", "changes": [
         "Official submission: production-grade sovereign legal copilot & contract audit intelligence",
-        "Applied comprehensive OWASP security hardening, rate-limiting, and regression test suite (198/198 passing)",
+        "Applied comprehensive OWASP security hardening, rate-limiting, and regression test suite (202/202 passing)",
         "Grounded statutory legal research across 38,378 Bangladesh statute sections with citation-verified answers (94.4% grounded on the tracked benchmark)",
         "Full client-side sovereign PII redaction and enterprise compliance playbook engine",
     ]},

@@ -138,6 +138,8 @@ class SSLCommerzService:
         keys = [k.strip() for k in verify_key.split(",") if k.strip()]
         if not keys:
             return False
+        if any(k.lower() == "store_passwd" for k in keys):
+            return False
 
         store_passwd_md5 = hashlib.md5(self.store_passwd.encode("utf-8")).hexdigest()
         data_for_hash: Dict[str, str] = {"store_passwd": store_passwd_md5}

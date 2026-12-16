@@ -279,30 +279,30 @@ Concurrency note (payments/credits): credit and assignment mutations use SQLAlch
 | `GET` | `/api/chat/sessions` | Authenticated | List all active chat sessions belonging to the current user |
 | `GET` | `/api/chat/sessions/{id}` | Authenticated | Fetch full chat session history with citations and case references |
 | `PATCH` | `/api/chat/sessions/{id}` | Authenticated | Rename chat session title |
-| `DELETE` | `/api/chat/sessions/{id}` | Authenticated | Close chat session |
+| `DELETE` / `POST` | `/api/chat/sessions/{session_id}/close` | Authenticated | Close chat session |
 | `POST` | `/api/chat/query` | Authenticated | Stream or execute grounded statutory RAG query against Bangladesh Code |
 
 ### Contract Risk Auditor & HITL (`/api/contracts`)
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | `POST` | `/api/contracts/upload` | Authenticated | Upload PDF/DOCX, sanitize PII, execute AST analysis, generate ContractMemo |
-| `GET` | `/api/contract/history` | Authenticated | List user or company contract audit history |
-| `GET` | `/api/contracts/{id}` | Authenticated | Get detailed contract risk analysis and statutory breakdown |
-| `GET` | `/api/contracts/{id}/download`| Authenticated | Generate presigned secure download URL for original or signed contract |
-| `GET` | `/api/contracts/{id}/redline` | Authenticated | Export and download annotated DOCX with statutory redline diffs |
-| `POST` | `/api/contracts/{id}/request-lawyer`| Authenticated | Escalate contract to certified Bangladesh advocate queue |
-| `DELETE` | `/api/contracts/{id}` | Authenticated | Soft delete contract from archive |
+| `GET` | `/api/contracts/history` | Authenticated | List user or company contract audit history |
+| `GET` | `/api/contracts/{contract_id}` | Authenticated | Get detailed contract risk analysis and statutory breakdown |
+| `GET` | `/api/contracts/{contract_id}/download`| Authenticated | Generate presigned secure download URL for original or signed contract |
+| `GET` | `/api/contracts/{contract_id}/download-redline` | Authenticated | Export and download annotated DOCX with statutory redline diffs |
+| `POST` | `/api/contracts/{contract_id}/request-verification`| Authenticated | Escalate contract to certified Bangladesh advocate queue |
+| `DELETE` | `/api/contracts/{contract_id}` | Authenticated | Soft delete contract from archive |
 
 ### HITL Advocate Portal (`/api/lawyer`)
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
-| `GET` | `/api/lawyer/profile` | Lawyer | Get advocate credentials, Bar Council status, rating, and wallet |
+| `GET` | `/api/settings/me` | Lawyer | Get advocate credentials, Bar Council status, rating, and wallet |
 | `POST` | `/api/lawyer/upload-proof` | Lawyer | Upload Bar Council practicing certificate (magic-byte validated) |
 | `GET` | `/api/lawyer/queue` | Lawyer | View active contract verification offers with 3-hour SLA countdown |
 | `POST` | `/api/lawyer/queue/{memo_id}/accept`| Lawyer | Accept contract verification task (row-locked atomic assignment) |
 | `POST` | `/api/lawyer/queue/{memo_id}/decline`| Lawyer | Decline contract offer, triggering immediate rotation to next lawyer |
-| `POST` | `/api/lawyer/submit-review`| Lawyer | Submit completed contract review with lawyer notes and digital seal |
-| `POST` | `/api/lawyer/withdraw` | Lawyer | Request earnings payout via bKash, Nagad, Rocket, or Bank Wire |
+| `POST` | `/api/lawyer/active/{memo_id}/submit`| Lawyer | Submit completed contract review with lawyer notes and digital seal |
+| `POST` | `/api/lawyer/withdrawals/request` | Lawyer | Request earnings payout via bKash, Nagad, Rocket, or Bank Wire |
 
 ### Payments & FinTech Ledger (`/api/payments`)
 | Method | Endpoint | Access | Description |
@@ -311,16 +311,16 @@ Concurrency note (payments/credits): credit and assignment mutations use SQLAlch
 | `POST` | `/api/payments/initiate` | Authenticated | Initiate SSLCommerz checkout session for bKash/Nagad/Cards |
 | `POST` | `/api/payments/sslcommerz/success`| Gateway | SSLCommerz browser return handler; verifies with Order Validation API |
 | `POST` | `/api/payments/sslcommerz/ipn` | Gateway | Asynchronous IPN webhook; validates transaction and grants credits |
-| `GET` | `/api/payments/ledger` | Authenticated | View immutable double-entry credit ledger history |
+| `GET` | `/api/payments/my` | Authenticated | View immutable payment & credit ledger history |
 
 ### Enterprise Compliance & Administration (`/api/company`, `/api/admin`)
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | `GET` | `/api/company/members` | Enterprise Admin | List company members, credit allocations, and pending invitations |
 | `POST` | `/api/company/playbook/upload`| Enterprise Admin | Upload corporate policy document and extract custom compliance rules |
-| `GET` | `/api/company/vault` | Enterprise User | Access shared company agreement vault |
-| `POST` | `/api/admin/lawyers/{id}/verify`| System Admin | Approve or reject Bar Council advocate practicing credentials |
-| `POST` | `/api/admin/payouts/{id}/approve`| System Admin | Reconcile and approve lawyer withdrawal disbursement |
+| `GET` | `/api/company/shared-contracts` | Enterprise User | Access shared company agreement vault |
+| `POST` | `/api/admin/lawyers/{lawyer_id}/approve`| System Admin | Approve Bar Council advocate practicing credentials (`/reject` also available) |
+| `POST` | `/api/admin/withdrawals/{withdrawal_id}/approve`| System Admin | Reconcile and approve lawyer withdrawal disbursement |
 | `GET` | `/health` | Public | Health probe endpoint for Docker and Render container monitoring |
 
 ---
@@ -458,7 +458,7 @@ This repository is configured for native **Render Docker Web Services**:
 The test suite covers security mitigations, OCR policies, LLM fallback chains, and financial transaction integrity:
 
 ```bash
-# Run complete test suite (198 test cases) — dummy env mirrors CI (.github/workflows/ci.yml)
+# Run complete test suite (202 test cases) — dummy env mirrors CI (.github/workflows/ci.yml)
 ENVIRONMENT=development SECRET_KEY=ci-test-secret DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/test QDRANT_URL=http://localhost:6333 QDRANT_API_KEY=ci-test-qdrant-key pytest -q
 
 # Run security regression tests specifically
@@ -471,7 +471,7 @@ python scripts/benchmark/run_benchmark.py --help
 ls scripts/benchmark/reports/benchmark_local_*_quick_*.json
 ```
 
-**How to verify (references)**: CI (`.github/workflows/ci.yml`, Python 3.11, `pip install -r requirements-dev.txt`) runs `pytest -q` over the 20 test modules in [`tests/`](tests/) — run the command above locally with the same dummy env to reproduce. Case count at last verification: **198 cases** = 181 `test_*` functions + 19 parametrized expansions (`tests/test_ingestion_ocr_policy.py`: 11 cases, `tests/test_mcp_mail_and_supabase.py`: 8 cases) — re-count anytime with `pytest --collect-only -q`. Security regressions: `tests/test_security_fixes.py`. PII-scrubbing parity (frontend/backend patterns): `tests/test_pii_scrubbing.py`. Demo-login gating (access-code required when set, admin never demo-issued, seeded real demo passwords): `tests/test_demo_seed.py`, `tests/test_demo_unlimited.py`. Benchmark evaluators: `tests/test_benchmark_evaluators.py`.
+**How to verify (references)**: CI (`.github/workflows/ci.yml`, Python 3.11, `pip install -r requirements-dev.txt`) runs `pytest -q` over the 20 test modules in [`tests/`](tests/) — run the command above locally with the same dummy env to reproduce. Case count at last verification: **202 cases** collected via `pytest --collect-only -q` (`185` test functions across 20 modules plus parametrized expansions in `tests/test_ingestion_ocr_policy.py` and `tests/test_mcp_mail_and_supabase.py`). Security regressions: `tests/test_security_fixes.py`. PII-scrubbing parity (frontend/backend patterns): `tests/test_pii_scrubbing.py`. Demo-login gating (access-code required when set, admin never demo-issued, seeded real demo passwords): `tests/test_demo_seed.py`, `tests/test_demo_unlimited.py`. Benchmark evaluators: `tests/test_benchmark_evaluators.py`.
 
 **Benchmark evidence trail**: full production run (126 cases, 93 passed = 73.8%) → [`scripts/benchmark/reports/latest_summary.md`](scripts/benchmark/reports/latest_summary.md) (generated 2026-12-11, mode full, profile `default_production`); local Ollama quick runs (17 executed each, dev-time only) → the four `benchmark_local_*_quick_*.json` reports tabulated in [§3 Local Ollama Evaluation](#local-ollama-evaluation-dev-time-only--not-production).
 

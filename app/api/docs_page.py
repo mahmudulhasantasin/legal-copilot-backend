@@ -498,12 +498,17 @@ function renderStats(el, stats){
 }
 
 /* ── Renderers ── */
+function safeUrl(u){
+  if (!u) return "";
+  var s = String(u).trim();
+  return /^(https?:\/\/|\/)/i.test(s) ? s : "";
+}
 function section(id, inner){
   return '<section id="'+id+'">'+inner+'</section>';
 }
-function headCard(title, obj){
+function headCard(id, title, obj){
   var pts = (obj.points||[]).map(function(p){ return "<li>"+esc(p)+"</li>"; }).join("");
-  return '<h2>'+esc(title)+'</h2><div class="card"><h3>'+esc(obj.headline||"")+'</h3><ul class="pts">'+pts+'</ul></div>';
+  return section(id, '<h2>'+esc(title)+'</h2><div class="card"><h3>'+esc(obj.headline||"")+'</h3><ul class="pts">'+pts+'</ul></div>');
 }
 function renderPitch(pitch){
   var PITCH_ORDER = ["problem","solution","why_now","product_demo","market","business_model",
@@ -516,7 +521,7 @@ function renderPitch(pitch){
   var out = "";
   order.forEach(function(key){
     var obj = pitch[key];
-    if (obj && (obj.headline || obj.points)) out += headCard(ORDER_LABELS[key] || titleize(key), obj);
+    if (obj && (obj.headline || obj.points)) out += headCard(key.replace(/_/g, "-"), ORDER_LABELS[key] || titleize(key), obj);
   });
   if (pitch.the_ask) out += section("ask", '<h2>The Ask</h2><div class="card"><p style="font-size:17px;margin:0">'+esc(pitch.the_ask)+'</p></div>');
   return out;
@@ -601,8 +606,10 @@ function renderTeam(team, pitch){
   }
   if (!team || !team.length){ document.getElementById("team").style.display="none"; return; }
   grid.innerHTML = team.map(function(m){
-    var img = m.image_url
-      ? '<img loading="lazy" src="'+esc(m.image_url)+'" alt="'+esc(m.full_name)+'" onerror="this.outerHTML=\'<div class=avatar>'+esc(initials(m.full_name))+'</div>\'">'
+    var imgSrc = safeUrl(m.image_url);
+    var init = esc(initials(m.full_name).replace(/[^A-Z0-9?]/g, ""));
+    var img = imgSrc
+      ? '<img loading="lazy" src="'+esc(imgSrc)+'" alt="'+esc(m.full_name)+'" onerror="this.outerHTML=\'<div class=avatar>'+init+'</div>\'">'
       : '<div class="avatar">'+esc(initials(m.full_name))+'</div>';
     var mail = m.email ? '<div class="mail">'+esc(m.email)+'</div>' : "";
     return '<div class="tcard">'+img+'<div class="name">'+esc(m.full_name)+'</div><div class="role">'+esc(m.role)+'</div>'+mail+'</div>';

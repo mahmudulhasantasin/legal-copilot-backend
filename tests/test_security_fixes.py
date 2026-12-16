@@ -438,3 +438,81 @@ async def test_playbook_upload_enforces_extension_and_size(async_db):
     assert "Unsupported playbook format" in exc.value.detail
 
 
+async def test_docs_admin_routes_accept_admin_role():
+    """Regression: docs.py must pass [UserRole.ADMIN] (list) to require_roles, not UserRole.ADMIN (str)."""
+    from fastapi.testclient import TestClient
+    from app.api import docs as docs_api
+    from app.main import app
+    from app.core.security import get_current_user
+
+    admin = _make_user(email="docs-admin@example.com", role=UserRole.ADMIN)
+    app.dependency_overrides[get_current_user] = lambda: admin
+    try:
+        # Check all admin-protected routes in docs router resolve role_checker without iterating 'ADMIN'
+        for route in docs_api.router.routes:
+            for dep in getattr(route, "dependant", None).dependencies if getattr(route, "dependant", None) else []:
+                if dep.call and getattr(dep.call, "__name__", "") == "role_checker":
+                    res = await dep.call(current_user=admin)
+                    assert res.role == UserRole.ADMIN
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_sslcommerz_ipn_rejects_store_passwd_overwrite(monkeypatch):
+    import hashlib
+    from app.services.sslcommerz import SSLCommerzService
+
+    monkeypatch.setattr(settings, "SSLCOMMERZ_STORE_PASSWD", "real_secret_password")
+    svc = SSLCommerzService()
+    forged_hash = hashlib.md5(b"store_passwd=attacker&tran_id=TX1").hexdigest()
+    assert svc.verify_ipn_signature({
+        "verify_key": "store_passwd,tran_id",
+        "verify_sign": forged_hash,
+        "store_passwd": "attacker",
+        "tran_id": "TX1",
+    }) is False
+
+
+def test_mcp_readonly_sql_blocks_comma_join_and_system_schemas():
+    from app.services.mcp_server import _validate_readonly_sql
+
+    ok_comma, err_comma = _validate_readonly_sql("SELECT * FROM contracts c, users u")
+    assert ok_comma is False
+    assert "users" in err_comma.lower()
+
+    ok_pg, _ = _validate_readonly_sql("SELECT * FROM pg_catalog.pg_tables")
+    assert ok_pg is False
+
+    ok_valid, _ = _validate_readonly_sql("SELECT id, title FROM contracts LIMIT 5")
+    assert ok_valid is True
+
+
+def test_unapproved_enterprise_member_blocked_from_enterprise_contracts():
+    from app.api.contract import _is_approved_enterprise_colleague
+    from app.models.user import MemberApprovalStatus
+
+    pending_member = _make_user(
+        email="pending@corp.bd",
+        role=UserRole.ENTERPRISE_MEMBER,
+        enterprise_id=10,
+        member_approval_status=MemberApprovalStatus.PENDING,
+    )
+    approved_member = _make_user(
+        email="approved@corp.bd",
+        role=UserRole.ENTERPRISE_MEMBER,
+        enterprise_id=10,
+        member_approval_status=MemberApprovalStatus.APPROVED,
+    )
+    ent_admin = _make_user(
+        email="admin@corp.bd",
+        role=UserRole.ENTERPRISE_ADMIN,
+        enterprise_id=10,
+    )
+
+    assert _is_approved_enterprise_colleague(pending_member, 10) is False
+    assert _is_approved_enterprise_colleague(approved_member, 10) is True
+    assert _is_approved_enterprise_colleague(ent_admin, 10) is True
+    assert _is_approved_enterprise_colleague(approved_member, 99) is False
+
+
+

@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "status": "initialized",
+  "generated_at": "2026-11-08T11:26:00+00:00",
+  "nodes": [
+    { "id": "app.config", "path": "app/config.py", "type": "config", "description": "Application settings and environment variable management via pydantic-settings" },
+    { "id": "app.core.database", "path": "app/core/database.py", "type": "core", "description": "Async SQLAlchemy engine, sessionmaker, and get_db dependency" },
+    { "id": "app.core.security", "path": "app/core/security.py", "type": "core", "description": "Authentication (JWT, bcrypt), RBAC, language detection, credit deduction with row locks" },
+    { "id": "app.core.pricing", "path": "app/core/pricing.py", "type": "core", "description": "Credit pricing model, service costs, and package tiers" },
+    { "id": "app.core.tier_limits", "path": "app/core/tier_limits.py", "type": "core", "description": "Chat session limits and tier caps" },
+    { "id": "app.models", "path": "app/models/__init__.py", "type": "models", "description": "Declarative SQLAlchemy ORM models package" },
+    { "id": "app.services.vector_store", "path": "app/services/vector_store.py", "type": "service", "description": "Qdrant vector database client with cloud inference" },
+    { "id": "app.services.legal_normalizer", "path": "app/services/legal_normalizer.py", "type": "service", "description": "Act and section normalizer with Bengali/English digit and alias mappings" },
+    { "id": "app.services.query_analyzer", "path": "app/services/query_analyzer.py", "type": "service", "description": "Dynamic legal query reformulator for act and section extraction" },
+    { "id": "app.services.llm_provider", "path": "app/services/llm_provider.py", "type": "service", "description": "LLM factory with Groq primary and Gemini fallback" },
+    { "id": "app.services.retriever", "path": "app/services/retriever.py", "type": "service", "description": "Hybrid statutory retriever combining targeted scroll (Path A) and dense search (Path B)" },
+    { "id": "app.services.verifier", "path": "app/services/verifier.py", "type": "service", "description": "Statutory citation and precedent verifier via remote MCP and local fallback" },
+    { "id": "app.services.mcp_server", "path": "app/services/mcp_server.py", "type": "service", "description": "FastMCP server exposing legal lookup, live search, and citation verification tools" },
+    { "id": "app.services.ingestion", "path": "app/services/ingestion.py", "type": "service", "description": "Document text extraction (PDF, DOCX) with OCR fallback" },
+    { "id": "app.services.playbook_parser", "path": "app/services/playbook_parser.py", "type": "service", "description": "Extracts corporate compliance rules from policy documents via LLM" },
+    { "id": "app.services.lawyer_assignment", "path": "app/services/lawyer_assignment.py", "type": "service", "description": "Ranking algorithm, offer rotation, and SLA monitoring for lawyer verification" },
+    { "id": "app.services.email_service", "path": "app/services/email_service.py", "type": "service", "description": "Gmail API and SMTP email notifications with demo log fallback" },
+    { "id": "app.services.cron", "path": "app/services/cron.py", "type": "service", "description": "APScheduler background cron jobs for HITL offers, SLA breaches, and payment expiry" },
+    { "id": "app.services.metrics", "path": "app/services/metrics.py", "type": "service", "description": "Metric tracking, latency timing context manager, and KPI aggregation" },
+    { "id": "app.agents.state", "path": "app/agents/state.py", "type": "agent", "description": "TypedDict schemas for LangGraph state management" },
+    { "id": "app.agents.prompts", "path": "app/agents/prompts.py", "type": "agent", "description": "System prompts for legal QA, contract risk analysis, and playbook matching" },
+    { "id": "app.agents.nodes", "path": "app/agents/nodes.py", "type": "agent", "description": "LangGraph node functions for statutory retrieval and contract risk audit" },
+    { "id": "app.agents.contract_graph", "path": "app/agents/contract_graph.py", "type": "agent", "description": "LangGraph StateGraph for multi-stage contract risk audit" },
+    { "id": "app.agents.qa_graph", "path": "app/agents/qa_graph.py", "type": "agent", "description": "LangGraph StateGraph for legal QA (classify -> retrieve -> generate)" },
+    { "id": "app.api.auth", "path": "app/api/auth.py", "type": "api", "description": "Authentication endpoints (email/pass, OTP, Google OAuth, onboarding, user profile)" },
+    { "id": "app.api.admin", "path": "app/api/admin.py", "type": "api", "description": "Admin endpoints (approvals for lawyers, enterprises, payments, withdrawals, credits)" },
+    { "id": "app.api.company", "path": "app/api/company.py", "type": "api", "description": "Enterprise management endpoints (members, playbooks, quotas, vault)" },
+    { "id": "app.api.payments", "path": "app/api/payments.py", "type": "api", "description": "Manual bKash payment processing endpoints" },
+    { "id": "app.api.lawyer", "path": "app/api/lawyer.py", "type": "api", "description": "Lawyer HITL queue, review submission, earnings, and payout endpoints" },
+    { "id": "app.api.chat", "path": "app/api/chat.py", "type": "api", "description": "Legal chat sessions and query execution via LangGraph QA graph" },
+    { "id": "app.api.contract", "path": "app/api/contract.py", "type": "api", "description": "Contract upload, statutory audit via LangGraph, and HITL request endpoints" },
+    { "id": "app.api.settings", "path": "app/api/settings.py", "type": "api", "description": "User profile, password, and lawyer settings endpoints" },
+    { "id": "app.api.platform", "path": "app/api/platform.py", "type": "api", "description": "Platform KPI metrics, architecture overview, and pitch deck endpoints" },
+    { "id": "app.main", "path": "app/main.py", "type": "entrypoint", "description": "FastAPI application entry point, middleware, routes, and lifespan" }
+  ],
+  "edges": [
+    { "from": "app.main", "to": "app.models", "kind": "import", "evidence": "app/main.py#L11" },
+    { "from": "app.main", "to": "app.api.auth", "kind": "import", "evidence": "app/main.py#L15" },
+    { "from": "app.main", "to": "app.api.admin", "kind": "import", "evidence": "app/main.py#L16" },
+    { "from": "app.main", "to": "app.api.company", "kind": "import", "evidence": "app/main.py#L17" },
+    { "from": "app.main", "to": "app.api.payments", "kind": "import", "evidence": "app/main.py#L18" },
+    { "from": "app.main", "to": "app.api.lawyer", "kind": "import", "evidence": "app/main.py#L19" },
+    { "from": "app.main", "to": "app.api.chat", "kind": "import", "evidence": "app/main.py#L20" },
+    { "from": "app.main", "to": "app.api.contract", "kind": "import", "evidence": "app/main.py#L21" },
+    { "from": "app.main", "to": "app.api.settings", "kind": "import", "evidence": "app/main.py#L22" },
+    { "from": "app.main", "to": "app.api.platform", "kind": "import", "evidence": "app/main.py#L23" },
+    { "from": "app.main", "to": "app.core.database", "kind": "import", "evidence": "app/main.py#L27" },
+    { "from": "app.main", "to": "app.services.vector_store", "kind": "import", "evidence": "app/main.py#L28" },
+    { "from": "app.main", "to": "app.services.cron", "kind": "import", "evidence": "app/main.py#L31" },
+
+    { "from": "app.core.security", "to": "app.config", "kind": "import", "evidence": "app/core/security.py#L13" },
+    { "from": "app.core.security", "to": "app.core.database", "kind": "import", "evidence": "app/core/security.py#L14" },
+    { "from": "app.core.security", "to": "app.core.tier_limits", "kind": "import", "evidence": "app/core/security.py#L15" },
+    { "from": "app.core.security", "to": "app.models", "kind": "call", "evidence": "app/core/security.py#L85 (lazy model imports)" },
+
+    { "from": "app.core.tier_limits", "to": "app.models", "kind": "call", "evidence": "app/core/tier_limits.py#L58 (lazy UserRole import)" },
+    { "from": "app.core.pricing", "to": "app.models", "kind": "import", "evidence": "app/core/pricing.py#L21" },
+
+    { "from": "app.services.vector_store", "to": "app.config", "kind": "import", "evidence": "app/services/vector_store.py#L3" },
+    { "from": "app.services.legal_normalizer", "to": "act_aliases.json", "kind": "data", "evidence": "app/services/legal_normalizer.py#L11" },
+
+    { "from": "app.services.query_analyzer", "to": "app.services.llm_provider", "kind": "call", "evidence": "app/services/query_analyzer.py#L122" },
+
+    { "from": "app.services.llm_provider", "to": "app.config", "kind": "import", "evidence": "app/services/llm_provider.py#L10" },
+
+    { "from": "app.services.retriever", "to": "app.config", "kind": "import", "evidence": "app/services/retriever.py#L6" },
+    { "from": "app.services.retriever", "to": "app.services.vector_store", "kind": "import", "evidence": "app/services/retriever.py#L7" },
+    { "from": "app.services.retriever", "to": "app.services.query_analyzer", "kind": "import", "evidence": "app/services/retriever.py#L8" },
+    { "from": "app.services.retriever", "to": "app.services.legal_normalizer", "kind": "import", "evidence": "app/services/retriever.py#L10" },
+
+    { "from": "app.services.verifier", "to": "https://bd-legal-mcp-server-z1ea.onrender.com/mcp", "kind": "API", "evidence": "app/services/verifier.py#L20" },
+
+    { "from": "app.services.mcp_server", "to": "app.config", "kind": "import", "evidence": "app/services/mcp_server.py#L14" },
+    { "from": "app.services.mcp_server", "to": "app.services.vector_store", "kind": "import", "evidence": "app/services/mcp_server.py#L13" },
+    { "from": "app.services.mcp_server", "to": "app.services.legal_normalizer", "kind": "import", "evidence": "app/services/mcp_server.py#L15" },
+
+    { "from": "app.services.playbook_parser", "to": "app.services.llm_provider", "kind": "import", "evidence": "app/services/playbook_parser.py#L11" },
+    { "from": "app.services.playbook_parser", "to": "app.services.ingestion", "kind": "import", "evidence": "app/services/playbook_parser.py#L12" },
+
+    { "from": "app.services.lawyer_assignment", "to": "app.models", "kind": "import", "evidence": "app/services/lawyer_assignment.py#L10" },
+    { "from": "app.services.lawyer_assignment", "to": "app.core.security", "kind": "import", "evidence": "app/services/lawyer_assignment.py#L13" },
+    { "from": "app.services.lawyer_assignment", "to": "app.services.email_service", "kind": "import", "evidence": "app/services/lawyer_assignment.py#L14" },
+
+    { "from": "app.services.cron", "to": "app.core.database", "kind": "import", "evidence": "app/services/cron.py#L10" },
+    { "from": "app.services.cron", "to": "app.models", "kind": "import", "evidence": "app/services/cron.py#L11" },
+    { "from": "app.services.cron", "to": "app.services.lawyer_assignment", "kind": "import", "evidence": "app/services/cron.py#L12" },
+
+    { "from": "app.services.metrics", "to": "app.models", "kind": "import", "evidence": "app/services/metrics.py#L11" },
+
+    { "from": "app.agents.qa_graph", "to": "app.agents.prompts", "kind": "import", "evidence": "app/agents/qa_graph.py#L13" },
+    { "from": "app.agents.qa_graph", "to": "app.agents.state", "kind": "import", "evidence": "app/agents/qa_graph.py#L14" },
+    { "from": "app.agents.qa_graph", "to": "app.services.llm_provider", "kind": "import", "evidence": "app/agents/qa_graph.py#L15" },
+    { "from": "app.agents.qa_graph", "to": "app.services.retriever", "kind": "import", "evidence": "app/agents/qa_graph.py#L16" },
+    { "from": "app.agents.qa_graph", "to": "app.services.query_analyzer", "kind": "import", "evidence": "app/agents/qa_graph.py#L18" },
+    { "from": "app.agents.qa_graph", "to": "https://bd-legal-mcp-server-z1ea.onrender.com/mcp", "kind": "API", "evidence": "app/agents/qa_graph.py#L111" },
+
+    { "from": "app.agents.nodes", "to": "app.services.retriever", "kind": "import", "evidence": "app/agents/nodes.py#L4" },
+    { "from": "app.agents.nodes", "to": "app.services.llm_provider", "kind": "import", "evidence": "app/agents/nodes.py#L5" },
+    { "from": "app.agents.nodes", "to": "app.agents.prompts", "kind": "import", "evidence": "app/agents/nodes.py#L6" },
+
+    { "from": "app.agents.contract_graph", "to": "app.agents.nodes", "kind": "import", "evidence": "app/agents/contract_graph.py#L4" },
+
+    { "from": "app.api.auth", "to": "app.core.database", "kind": "import", "evidence": "app/api/auth.py#L13" },
+    { "from": "app.api.auth", "to": "app.core.security", "kind": "import", "evidence": "app/api/auth.py#L14" },
+    { "from": "app.api.auth", "to": "app.models", "kind": "import", "evidence": "app/api/auth.py#L19" },
+    { "from": "app.api.auth", "to": "app.services.email_service", "kind": "import", "evidence": "app/api/auth.py#L25" },
+
+    { "from": "app.api.chat", "to": "app.agents.qa_graph", "kind": "call", "evidence": "app/api/chat.py#L434" },
+    { "from": "app.api.chat", "to": "app.core.security", "kind": "import", "evidence": "app/api/chat.py" },
+    { "from": "app.api.chat", "to": "app.services.verifier", "kind": "call", "evidence": "app/api/chat.py#L445" },
+    { "from": "app.api.chat", "to": "app.services.metrics", "kind": "call", "evidence": "app/api/chat.py#L427" },
+
+    { "from": "app.api.contract", "to": "app.agents.contract_graph", "kind": "call", "evidence": "app/api/contract.py#L187" },
+    { "from": "app.api.contract", "to": "app.services.ingestion", "kind": "import", "evidence": "app/api/contract.py" },
+    { "from": "app.api.contract", "to": "app.services.metrics", "kind": "call", "evidence": "app/api/contract.py#L181" },
+    { "from": "app.api.contract", "to": "app.services.lawyer_assignment", "kind": "call", "evidence": "app/api/contract.py#L342" },
+
+    { "from": "app.api.company", "to": "app.services.playbook_parser", "kind": "call", "evidence": "app/api/company.py#L670" },
+    { "from": "app.api.lawyer", "to": "app.services.email_service", "kind": "call", "evidence": "app/api/lawyer.py" },
+    { "from": "app.api.platform", "to": "app.services.metrics", "kind": "import", "evidence": "app/api/platform.py#L8" }
+  ],
+  "notes": [
+    "Populated with verified module-level dependencies.",
+    "Verified against source code imports and call sites."
+  ]
+}

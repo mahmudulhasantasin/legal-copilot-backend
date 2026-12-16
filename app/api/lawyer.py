@@ -467,9 +467,17 @@ async def submit_review(
     memo.risk_score = risk_score
     memo.overall_risk = risk_enum
     memo.risk_factors = risk_factors
+    effective_signed_pdf_url: Optional[str] = None
+    if payload.signed_pdf_url:
+        candidate = payload.signed_pdf_url.strip()
+        expected_prefix = f"proof/lawyer_{lawyer.id}_"
+        if ".." in candidate or not candidate.startswith(expected_prefix):
+            raise HTTPException(400, "Invalid signed_pdf_url path for this advocate.")
+        effective_signed_pdf_url = candidate
+
     memo.lawyer_notes = effective_notes
     memo.lawyer_signature = payload.signature_url or f"digital_seal_{lawyer.id}_{now.strftime('%Y%m%d%H%M%S')}"
-    memo.signed_contract_path = payload.signed_pdf_url or (contract.file_path if contract else None)
+    memo.signed_contract_path = effective_signed_pdf_url or (contract.file_path if contract else None)
     memo.lawyer_verified_at = now
 
     profile = await db.scalar(select(LawyerProfile).where(LawyerProfile.id == lawyer.id).with_for_update())

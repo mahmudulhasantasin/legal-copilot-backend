@@ -239,17 +239,11 @@ class Token(BaseModel):
     is_verified: bool
     has_usable_password: bool = True
 
-
     # ✅ NEW — must match _issue_token() response (fixes undefined user on frontend)
-
     user_id: str
-
     email: str
-
     full_name: str
-
     is_phone_verified: bool
-    has_usable_password: bool = True
 
 
 
@@ -394,11 +388,15 @@ def _issue_token(user: User) -> dict:
 
     token = create_access_token(data=build_token_payload(user), expires_delta=expires)
 
+    has_usable = not (user.hashed_password or "").startswith(("GOOGLE_UNSET$", "DEMO_SEALED$"))
+
     return {
 
         "access_token": token, "token_type": "bearer", "role": user.role.value,
 
         "credit_balance": user.credit_balance, "is_verified": user.is_verified,
+
+        "has_usable_password": has_usable,
 
         # ✅ NEW — required by frontend TokenResponse
 
@@ -414,11 +412,31 @@ def _issue_token(user: User) -> dict:
 
 
 
-async def _get_user_by_email(db: AsyncSession, email: str) -> Optional[User]:
+async def _get_user_by_email(db: AsyncSession, email: str, for_update: bool = False) -> Optional[User]:
 
     stmt = select(User).where(User.email == email.lower().strip(), User.is_deleted == False)
 
+    if for_update:
+
+        stmt = stmt.with_for_update()
+
     return (await db.execute(stmt)).scalar_one_or_none()
+
+
+def _ensure_not_otp_locked(user: User) -> None:
+    """Reject OTP resend/reset while an active brute-force lockout window is in effect."""
+    locked_until = user.otp_locked_until
+    if not locked_until:
+        return
+    if locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    if locked_until > now:
+        mins_left = max(1, int((locked_until - now).total_seconds() // 60) + 1)
+        raise HTTPException(
+            423,
+            f"Too many failed OTP attempts. Verification is locked. Try again in {mins_left} minute(s).",
+        )
 
 
 
@@ -580,6 +598,8 @@ async def register_with_email(
 
         if not existing.is_verified:
 
+            _ensure_not_otp_locked(existing)
+
             await _send_and_store_otp(db, existing, background_tasks)
 
             return RegisterResponse(message="Account exists but not verified. New OTP sent.", email=email)
@@ -632,9 +652,21 @@ async def register_with_email(
 
 @router.post("/verify-otp", response_model=Token)
 
-async def verify_otp(payload: VerifyOtpRequest, db: AsyncSession = Depends(get_db)):
+async def verify_otp(payload: VerifyOtpRequest, request: Request, db: AsyncSession = Depends(get_db)):
 
-    user = await _get_user_by_email(db, payload.email)
+    check_rate_limit(
+
+        f"verify-otp:{client_ip(request)}:{payload.email.lower().strip()}",
+
+        max_requests=10,
+
+        window_seconds=60,
+
+        detail="Too many OTP verification attempts. Please try again in a minute.",
+
+    )
+
+    user = await _get_user_by_email(db, payload.email, for_update=True)
 
     if not user:
 
@@ -704,7 +736,7 @@ async def resend_otp(payload: ResendOtpRequest, background_tasks: BackgroundTask
 
         raise HTTPException(400, "Account already verified.")
 
-
+    _ensure_not_otp_locked(user)
 
     await _send_and_store_otp(db, user, background_tasks)
 
@@ -780,7 +812,7 @@ async def forgot_password(
 
         raise HTTPException(403, "Account disabled.")
 
-
+    _ensure_not_otp_locked(user)
 
     otp = _generate_otp()
 
@@ -814,6 +846,8 @@ async def reset_password(
 
     payload: ResetPasswordRequest,
 
+    request: Request,
+
     db: AsyncSession = Depends(get_db),
 
 ):
@@ -826,7 +860,19 @@ async def reset_password(
 
     """
 
-    user = await _get_user_by_email(db, payload.email)
+    check_rate_limit(
+
+        f"reset-password:{client_ip(request)}:{payload.email.lower().strip()}",
+
+        max_requests=10,
+
+        window_seconds=60,
+
+        detail="Too many password reset attempts. Please try again in a minute.",
+
+    )
+
+    user = await _get_user_by_email(db, payload.email, for_update=True)
 
     if not user:
 
@@ -871,7 +917,19 @@ async def reset_password(
 
 @router.post("/register/enterprise-member", status_code=status.HTTP_201_CREATED)
 
-async def register_enterprise_member(payload: EnterpriseMemberRegisterRequest, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
+async def register_enterprise_member(payload: EnterpriseMemberRegisterRequest, background_tasks: BackgroundTasks, request: Request, db: AsyncSession = Depends(get_db)):
+
+    check_rate_limit(
+
+        f"register-ent-member:{client_ip(request)}",
+
+        max_requests=5,
+
+        window_seconds=60,
+
+        detail="Too many registration attempts. Please try again in a minute.",
+
+    )
 
     email = payload.email.lower().strip()
 
@@ -879,7 +937,7 @@ async def register_enterprise_member(payload: EnterpriseMemberRegisterRequest, b
 
 
 
-    ent_stmt = select(Enterprise).where(Enterprise.referral_code == code, Enterprise.status == EnterpriseStatus.ACTIVE)
+    ent_stmt = select(Enterprise).where(Enterprise.referral_code == code, Enterprise.status == EnterpriseStatus.ACTIVE).with_for_update()
 
     enterprise = (await db.execute(ent_stmt)).scalar_one_or_none()
 
@@ -906,6 +964,8 @@ async def register_enterprise_member(payload: EnterpriseMemberRegisterRequest, b
     if existing:
 
         if not existing.is_verified:
+
+            _ensure_not_otp_locked(existing)
 
             await _send_and_store_otp(db, existing, background_tasks)
 
@@ -1163,7 +1223,19 @@ async def demo_login(payload: DemoLoginRequest, request: Request = None, db: Asy
 
 @router.post("/google", response_model=Token)
 
-async def login_with_google(payload: GoogleLoginRequest, db: AsyncSession = Depends(get_db)):
+async def login_with_google(payload: GoogleLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+
+    check_rate_limit(
+
+        f"google-login:{client_ip(request)}",
+
+        max_requests=20,
+
+        window_seconds=60,
+
+        detail="Too many Google login attempts. Please try again in a minute.",
+
+    )
 
     id_info = _verify_google_token(payload.token)
 
@@ -1237,11 +1309,16 @@ async def login_with_google(payload: GoogleLoginRequest, db: AsyncSession = Depe
 
     else:
 
-        # If user existed but wasn't verified via email OTP, Google confirms their email
-
+        # If user existed but wasn't verified via email OTP, Google confirms their email.
+        # Clear any pre-registered unverified password & OTP so a pre-hijack attacker cannot log in.
         if not user.is_verified:
 
             user.is_verified = True
+            user.hashed_password = f"GOOGLE_UNSET${get_password_hash(secrets.token_urlsafe(32))}"
+            user.otp_code = None
+            user.otp_expires_at = None
+            user.otp_failed_attempts = 0
+            user.otp_locked_until = None
 
             if user.credit_balance == 0:
 

@@ -112,10 +112,7 @@ scripts/benchmark/reports/
 .zcode/
 
 # ==========================================
-# Agent, Audits & Local Context
+# Audits & Private Reports
 # ==========================================
 SECURITY_AUDIT_REPORT.md
 *_AUDIT_REPORT.md
-.context-engine/
-.agents/
-AGENTS.md

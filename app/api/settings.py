@@ -6,6 +6,7 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from supabase import create_client, Client
 
@@ -124,8 +125,8 @@ async def get_my_settings(
                 name=ent.name,
                 company_role=current_user.company_role.value if current_user.company_role else None,
                 approval_status=current_user.member_approval_status.value if current_user.member_approval_status else None,
-                quota_total=current_user.member_credit_quota,
-                quota_used=current_user.member_credit_used,
+                quota_total=current_user.member_credit_quota or 0,
+                quota_used=current_user.member_credit_used or 0,
                 quota_remaining=current_user.remaining_member_quota
             )
 
@@ -163,9 +164,13 @@ async def update_profile(
     if payload.full_name is not None:
         current_user.full_name = payload.full_name.strip()
     if payload.phone is not None:
-        current_user.phone = payload.phone.strip()
+        current_user.phone = payload.phone.strip() or None
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(400, "Phone number is already registered to another account.")
     await db.refresh(current_user)
     return {"status": "success", "message": "Profile updated."}
 
