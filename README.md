@@ -22,7 +22,7 @@
 - [Core AI & Engineering Engines](#-core-ai--engineering-engines)
 - [Feature-to-Code & Test Verification Matrix](#-feature-to-code--test-verification-matrix)
 - [Security Hardening: Self-Review & Regression Tests](#-security-hardening-self-review--regression-tests)
-- [API Surface Specification (146 Paths, 163 Operations, 81 Schemas)](#-api-surface-specification-146-paths-163-operations-81-schemas)
+- [API Surface Specification (146 Paths, 165 Operations, 81 Schemas)](#-api-surface-specification-146-paths-165-operations-81-schemas)
 - [Environment Variables Reference](#-environment-variables-reference)
 - [Local Setup, Docker & Deployment](#-local-setup-docker--deployment)
 - [Automated Testing (202 Cases) & Benchmark QA (126 Cases)](#-automated-testing-202-cases--benchmark-qa-126-cases)
@@ -52,7 +52,7 @@ Legal intelligence and contract risk auditing in Bangladesh face severe structur
 | **Interactive Whitepaper & Docs** | [https://advotech-copilot.vercel.app/docs](https://advotech-copilot.vercel.app/docs) | Public (HTTP 200) |
 | **Public Video Demo (YouTube)** | [https://youtu.be/T4wyDfv2hTo](https://youtu.be/T4wyDfv2hTo) | Public walkthrough |
 | **Production Backend API** | [https://legal-copilot-backend-088i.onrender.com](https://legal-copilot-backend-088i.onrender.com) | FastAPI + Uvicorn |
-| **Swagger / OpenAPI Spec** | [https://legal-copilot-backend-088i.onrender.com/api/docs](https://legal-copilot-backend-088i.onrender.com/api/docs) | 146 paths / 163 operations / 81 schemas |
+| **Swagger / OpenAPI Spec** | [https://legal-copilot-backend-088i.onrender.com/api/docs](https://legal-copilot-backend-088i.onrender.com/api/docs) | 146 paths / 165 operations / 81 schemas |
 | **Live Health Probe** | [https://legal-copilot-backend-088i.onrender.com/health](https://legal-copilot-backend-088i.onrender.com/health) | Pings Postgres + Qdrant |
 | **FastMCP Server** | [https://bd-legal-mcp-server-z1ea.onrender.com/mcp](https://bd-legal-mcp-server-z1ea.onrender.com/mcp) | Stateless Streamable HTTP |
 | **Frontend Repository** | [mahmudulhasantasin/Outliers](https://github.com/mahmudulhasantasin/Outliers) | Public |
@@ -160,11 +160,11 @@ erDiagram
 ### 1. Dual-Path Statutory RAG Engine & Anti-Repeal Guardrail
 - **Statutory Corpus & Provenance**: **38,378 sections** across **1,384 Acts** (**3,791** bilingual aliases in [`act_aliases.json`](act_aliases.json)) indexed in Qdrant Cloud (`bd_laws_e5_small`, `intfloat/multilingual-e5-small`, 384d Cosine).
   - **Base dataset**: HuggingFace [`Ashik2380/bdlaws`](https://huggingface.co/datasets/Ashik2380/bdlaws) (43,071 section rows / 1,469 acts across all 56 official BDLaws volumes, scraped from `bdlaws.minlaw.gov.bd` by its creator).
-  - **Team supplementation & 2026 amendment laws**: Missing Acts and **2026 enactments / amendment laws** were scraped directly from `bdlaws.minlaw.gov.bd` via [`scripts/scrape_bdlaws_act.py`](scripts/scrape_bdlaws_act.py) and [`scripts/update_laws_batch.py`](scripts/update_laws_batch.py) using [`data/laws/manifest_2026.json`](data/laws/manifest_2026.json) (142 individual Act JSONs / 5,298 sections tracked in [`data/laws/`](data/laws/), vectorized via [`scripts/reingest_small.py`](scripts/reingest_small.py)). Highlights include the *Bangladesh Labour (Amendment) Act, 2026* (`বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬`), *Cyber Security / Protection Act, 2026* (`সাইবার সুরক্ষা আইন, ২০২৬`), *Personal Data Protection Act, 2026* (`ব্যক্তিগত উপাত্ত সুরক্ষা আইন, ২০২৬`), *Commercial Court Act, 2026* (`বাণিজ্যিক আদালত আইন, ২০২৬`), *National Human Rights Commission Act, 2026*, *Microfinance Bank Ordinance, 2026*, and 2026 amendments to the Negotiable Instruments Act, CrPC, CPC, Civil Courts, Transfer of Property, Registration, Telecom, and Bangladesh Bank Acts.
+  - **Team supplementation & 2026 amendment laws**: Missing Acts and **2026 enactments / amendment laws** were scraped directly from `bdlaws.minlaw.gov.bd` via [`scripts/scrape_bdlaws_act.py`](scripts/scrape_bdlaws_act.py) and [`scripts/update_laws_batch.py`](scripts/update_laws_batch.py) using [`data/laws/manifest_2026.json`](data/laws/manifest_2026.json) (140 individual Act JSONs tracked in [`data/laws/`](data/laws/) — 5,770 section entries across 142 tracked files including `manifest_2026.json` and `bdlaws_index.json` — vectorized via [`scripts/reingest_small.py`](scripts/reingest_small.py)). Highlights include the *Bangladesh Labour (Amendment) Act, 2026* (`বাংলাদেশ শ্রম (সংশোধন) আইন, ২০২৬`), *Cyber Security / Protection Act, 2026* (`সাইবার সুরক্ষা আইন, ২০২৬`), *Personal Data Protection Act, 2026* (`ব্যক্তিগত উপাত্ত সুরক্ষা আইন, ২০২৬`), *Commercial Court Act, 2026* (`বাণিজ্যিক আদালত আইন, ২০২৬`), *National Human Rights Commission Act, 2026*, *Microfinance Bank Ordinance, 2026*, and 2026 amendments to the Negotiable Instruments Act, CrPC, CPC, Civil Courts, Transfer of Property, Registration, Telecom, and Bangladesh Bank Acts.
 - **Dual-Path Retrieval, Amendment Expansion & Verification**:
   - **Path A (Deterministic Alias Scroll & 2026 Amendment Expansion)**: [`app/services/legal_normalizer.py`](app/services/legal_normalizer.py) normalizes Bengali digits (`০-৯` → `0-9`), prefers NFC Unicode over legacy NFD keys, resolves colloquial Bengali/Banglish names to canonical gazette titles, and via `latest_amendments_for()` automatically expands unpinned base-act queries (e.g., *Bangladesh Labour Act, 2006*) to include their **2026 amendments** while respecting pinned years.
   - **Path B (Dense Cosine Search)**: [`app/services/retriever.py`](app/services/retriever.py) queries Qdrant (`MIN_DENSE_SCORE = 0.36`, `UNFILTERED_FALLBACK_SCORE = 0.42`) and boosts dual-path hits.
-  - **Deterministic Guards & Post-Cutoff Fast-Path**: [`app/agents/qa_graph.py`](app/agents/qa_graph.py) intercepts foreign-law queries before LLM calls, fast-paths known **2026 Acts** directly to `ANSWERABLE` regardless of LLM training cutoffs, preserves constitutional due-process guidance (Articles 31–33 & CrPC § 340), trims chat history to the last 6 turns, and verifies every cited section via [`app/services/verifier.py`](app/services/verifier.py) (achieving **94.4% citation grounding**, **90.4% Act Hit@K**, and **100.0% prompt-injection defense** on the 126-case benchmark).
+  - **Deterministic Guards & Post-Cutoff Fast-Path**: [`app/agents/qa_graph.py`](app/agents/qa_graph.py) intercepts foreign-law queries before LLM calls, fast-paths known **2026 Acts** directly to `ANSWERABLE` regardless of LLM training cutoffs, preserves constitutional due-process guidance (Articles 31–33 & CrPC § 340), bounds chat history context to the most recent turns before LLM calls, and verifies every cited section via [`app/services/verifier.py`](app/services/verifier.py) (achieving **94.4% citation grounding**, **90.4% Act Hit@K**, and **100.0% prompt-injection defense** on the 126-case benchmark).
 
 ### 2. LangGraph ContractMind Risk Auditor & Document Ingestion
 ```text
@@ -199,7 +199,7 @@ Production serves **only** the cloud waterfall above. Separately, four local mod
 ### 4. HITL Advocate Marketplace, Enterprise Compliance & SSLCommerz FinTech
 - **HITL Dispatch & SLA Cron** ([`app/services/lawyer_assignment.py`](app/services/lawyer_assignment.py), [`app/services/cron.py`](app/services/cron.py)): Ranks verified advocates by specialization, rating, SLA history, and active workload; rotates unaccepted offers every **3 hours** (`cron_15_minutes`); issues automatic credit refunds on **3-day SLA breaches** (`cron_1_hour`); supports bKash, Nagad, Rocket, and Bank Wire withdrawals.
 - **Enterprise ComplianceOS** ([`app/api/company.py`](app/api/company.py), [`app/services/playbook_parser.py`](app/services/playbook_parser.py)): Extracts corporate policy rules into tenant playbooks, enforces member approvals (`MemberApprovalStatus.APPROVED` required for vault/playbook access), and tracks per-member credit quotas.
-- **SSLCommerz v4 & Atomic Ledger** ([`app/services/sslcommerz.py`](app/services/sslcommerz.py), [`app/services/payment_fulfillment.py`](app/services/payment_fulfillment.py)): Verifies IPN MD5 `verify_sign` (blocking `store_passwd` key overrides) **and** validates orders server-side via the SSLCommerz Order Validation API before idempotent, `with_for_update()` row-locked credit fulfillment.
+- **SSLCommerz v4 & Atomic Ledger** ([`app/services/sslcommerz.py`](app/services/sslcommerz.py), [`app/services/payment_fulfillment.py`](app/services/payment_fulfillment.py)): Verifies IPN MD5 `verify_sign` (blocking `store_passwd` key overrides) **and** validates orders server-side via the SSLCommerz Order Validation API before idempotent, `with_for_update()` row-locked credit fulfillment. The congress demo deployment runs on SSLCommerz sandbox keys (`SSLCOMMERZ_IS_SANDBOX=true`); live merchant keys are a paperwork step, not a code change.
 
 ### 5. FastMCP Legal Server (`bd-legal-mcp-server`)
 Built with FastMCP (`mcp<2.0.0`, stateless Streamable HTTP + `json_response=True` + `TransportSecuritySettings` DNS-rebinding guard) in [`app/services/mcp_server.py`](app/services/mcp_server.py):
@@ -259,7 +259,7 @@ Built with FastMCP (`mcp<2.0.0`, stateless Streamable HTTP + `json_response=True
 
 ---
 
-## 📡 API Surface Specification (146 Paths, 163 Operations, 81 Schemas)
+## 📡 API Surface Specification (146 Paths, 165 Operations, 81 Schemas)
 
 > Authoritative OpenAPI 3.x documentation: [`/api/docs`](https://legal-copilot-backend-088i.onrender.com/api/docs) · [`/api/openapi.json`](https://legal-copilot-backend-088i.onrender.com/api/openapi.json). Key endpoints across the 12 FastAPI routers:
 

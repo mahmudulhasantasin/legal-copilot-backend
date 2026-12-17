@@ -12,6 +12,8 @@ __pycache__/
 # Environment Variables (Docker image should NOT contain these)
 .env
 .env.*
+credentials.json
+token.json
 
 # Local Data & Logs
 local_qdrant_data/
