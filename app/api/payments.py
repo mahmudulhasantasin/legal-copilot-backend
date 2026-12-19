@@ -15,6 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.database import get_db
+from app.core.phone import (
+    is_valid_bd_phone as _is_valid_bd_phone,
+    normalize_bd_phone as _normalize_bd_phone,
+)
 from app.core.pricing import (
     ALLOW_CUSTOM_TOPUP,
     CUSTOM_TOPUP_MAX_BDT,
@@ -62,32 +66,12 @@ router = APIRouter(prefix="/api/payments", tags=["Payments"])
 # ──────────────────────────────────────────────────────────
 
 PAYMENT_EXPIRY_HOURS = 24
-_BD_PHONE_RE = re.compile(r"^01[3-9]\d{8}$")
 
 
 def _generate_reference_code() -> str:
     chars = string.ascii_uppercase + string.digits
     suffix = "".join(secrets.choice(chars) for _ in range(8))
     return f"PAY-{suffix}"
-
-
-def _normalize_bd_phone(raw: Optional[str]) -> Optional[str]:
-    if not raw:
-        return None
-    cleaned = re.sub(r"[\s\-()]", "", raw.strip())
-    if cleaned.startswith("+880"):
-        cleaned = "0" + cleaned[4:]
-    elif cleaned.startswith("00880"):
-        cleaned = "0" + cleaned[5:]
-    elif cleaned.startswith("880"):
-        cleaned = "0" + cleaned[3:]
-    elif cleaned.startswith("1") and len(cleaned) == 10:
-        cleaned = "0" + cleaned
-    return cleaned or None
-
-
-def _is_valid_bd_phone(phone: Optional[str]) -> bool:
-    return bool(phone and _BD_PHONE_RE.fullmatch(phone))
 
 
 async def _extract_callback_params(request: Request) -> Dict[str, Any]:
@@ -174,6 +158,7 @@ class InitiatePaymentRequest(BaseModel):
         default=None,
         max_length=25,
         description="Bangladeshi mobile number (01XXXXXXXXX) required if not saved on user profile.",
+        examples=["01712345678"],
     )
     custom_amount_bdt: Optional[Decimal] = Field(
         default=None,
@@ -416,8 +401,12 @@ async def initiate_payment(
         enterprise_id = None
         user_id = current_user.id
 
-    # ── Save phone to user profile if empty & unique ──
-    if not current_user.phone and resolved_phone and _is_valid_bd_phone(resolved_phone):
+    # ── Save phone to user profile if empty or invalid (self-heals legacy bad values like "string") ──
+    if (
+        (not current_user.phone or not _is_valid_bd_phone(_normalize_bd_phone(current_user.phone)))
+        and resolved_phone
+        and _is_valid_bd_phone(resolved_phone)
+    ):
         taken = await db.scalar(
             select(User.id).where(
                 User.phone == resolved_phone,

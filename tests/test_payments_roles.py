@@ -78,6 +78,57 @@ def test_bd_phone_normalization_and_validation():
     assert _is_valid_bd_phone("01212345678") is False
     assert _is_valid_bd_phone("12345") is False
 
+    from app.core.phone import clean_display_phone, validate_optional_bd_phone
+
+    assert clean_display_phone("string") is None
+    assert clean_display_phone("+8801712345678") == "01712345678"
+    assert validate_optional_bd_phone("  ") is None
+    assert validate_optional_bd_phone("+8801812345678") == "01812345678"
+    with pytest.raises(ValueError):
+        validate_optional_bd_phone("string")
+
+
+async def test_checkout_overwrites_legacy_invalid_profile_phone(
+    async_db: AsyncSession, monkeypatch
+):
+    user = User(
+        full_name="Legacy Swagger User",
+        email="legacy.phone@example.com",
+        phone="string",
+        hashed_password="x",
+        role=UserRole.GENERAL,
+        is_active=True,
+        is_verified=True,
+    )
+    pkg = CreditPackage(
+        name="Starter Pack",
+        tier=CreditPackageTier.STARTER,
+        price_bdt=299.00,
+        base_credits=100,
+        bonus_credits=10,
+        applies_to="ALL",
+        is_active=True,
+    )
+    async_db.add_all([user, pkg])
+    await async_db.commit()
+
+    async def fake_session(**kwargs):
+        return {
+            "gateway_url": f"https://sandbox.sslcommerz.com/EasyCheckOut/{kwargs['tran_id']}",
+            "session_key": f"SESS_{kwargs['tran_id']}",
+        }
+
+    monkeypatch.setattr(sslcommerz_service, "is_configured", lambda: True)
+    monkeypatch.setattr(sslcommerz_service, "create_session", fake_session)
+
+    await initiate_payment(
+        InitiatePaymentRequest(package_id=pkg.id, customer_phone="+8801799999999"),
+        current_user=user,
+        db=async_db,
+    )
+    await async_db.refresh(user)
+    assert user.phone == "01799999999"
+
 
 def test_sslcommerz_payload_sanitizers():
     # Non-ASCII names fall back cleanly without sending garbled bytes

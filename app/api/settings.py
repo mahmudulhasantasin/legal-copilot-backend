@@ -4,7 +4,7 @@ import uuid
 from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +12,7 @@ from supabase import create_client, Client
 
 from app.config import settings
 from app.core.database import get_db
+from app.core.phone import clean_display_phone, validate_optional_bd_phone
 from app.core.security import get_current_user, verify_password, get_password_hash
 from app.core.uploads import read_upload_limited, validate_and_scan_upload
 from app.core.tier_limits import LAWYER_MONTHLY_FREE_CHAT_CREDITS
@@ -73,7 +74,16 @@ class UserSettingsResponse(BaseModel):
 
 class ProfileUpdatePayload(BaseModel):
     full_name: Optional[str] = Field(default=None, max_length=255)
-    phone: Optional[str] = Field(default=None, max_length=20)
+    phone: Optional[str] = Field(
+        default=None,
+        max_length=20,
+        examples=["01712345678"],
+    )
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, v: Optional[str]) -> Optional[str]:
+        return validate_optional_bd_phone(v)
 
 class PasswordChangePayload(BaseModel):
     current_password: Optional[str] = None
@@ -107,7 +117,7 @@ async def get_my_settings(
         id=current_user.id,
         email=current_user.email,
         full_name=current_user.full_name,
-        phone=current_user.phone,
+        phone=clean_display_phone(current_user.phone),
         role=current_user.role.value,
         subscription_tier=current_user.subscription_tier.value,
         credit_balance=current_user.credit_balance,

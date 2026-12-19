@@ -23,7 +23,7 @@ from google.auth.transport import requests as google_requests
 
 
 from app.core.database import get_db
-
+from app.core.phone import clean_display_phone, validate_optional_bd_phone
 from app.core.rate_limit import check_rate_limit, client_ip
 
 from app.core.security import (
@@ -98,11 +98,16 @@ class EmailRegisterRequest(BaseModel):
 
     full_name: str = Field(min_length=2, max_length=255)
 
-    phone: Optional[str] = None
+    phone: Optional[str] = Field(default=None, max_length=25, examples=["01712345678"])
 
     date_of_birth: Optional[datetime] = None
 
     gender: Optional[str] = None
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, v: Optional[str]) -> Optional[str]:
+        return validate_optional_bd_phone(v)
 
 
 
@@ -138,13 +143,18 @@ class EnterpriseMemberRegisterRequest(BaseModel):
 
     full_name: str = Field(min_length=2, max_length=255)
 
-    phone: Optional[str] = None
+    phone: Optional[str] = Field(default=None, max_length=25, examples=["01712345678"])
 
     referral_code: str = Field(min_length=4, max_length=20)
 
     date_of_birth: Optional[datetime] = None
 
     gender: Optional[str] = None
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, v: Optional[str]) -> Optional[str]:
+        return validate_optional_bd_phone(v)
 
 
 
@@ -1541,7 +1551,7 @@ async def get_me(
 
         full_name=current_user.full_name,
 
-        phone=current_user.phone,
+        phone=clean_display_phone(current_user.phone),
 
         role=current_user.role,
 
