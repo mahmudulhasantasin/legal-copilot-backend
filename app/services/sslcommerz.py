@@ -207,7 +207,7 @@ class SSLCommerzService:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.post(url, data=payload)
         except httpx.HTTPError as exc:
-            logger.error(f"[SSLCommerz] Session request network failure: {exc}")
+            logger.error(f"[SSLCommerz] Session request network failure to {url}: {type(exc).__name__}: {exc!r}")
             raise SSLCommerzGatewayError("Unable to reach SSLCommerz payment gateway.") from exc
 
         if resp.status_code != 200:
@@ -248,7 +248,7 @@ class SSLCommerzService:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.get(url, params=params)
         except httpx.HTTPError as exc:
-            logger.error(f"[SSLCommerz] Validation API network failure: {exc}")
+            logger.error(f"[SSLCommerz] Validation API network failure to {url}: {type(exc).__name__}: {exc!r}")
             raise SSLCommerzGatewayError("Unable to reach SSLCommerz validation server.") from exc
 
         if resp.status_code != 200:
@@ -276,7 +276,7 @@ class SSLCommerzService:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.get(url, params=params)
         except httpx.HTTPError as exc:
-            logger.error(f"[SSLCommerz] Transaction query failed: {exc}")
+            logger.error(f"[SSLCommerz] Transaction query failed to {url}: {type(exc).__name__}: {exc!r}")
             raise SSLCommerzGatewayError("Unable to reach SSLCommerz transaction query API.") from exc
 
         if resp.status_code != 200:
