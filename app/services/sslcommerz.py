@@ -105,6 +105,11 @@ class SSLCommerzService:
         return bool(settings.SSLCOMMERZ_IS_SANDBOX)
 
     @property
+    def allow_mock_checkout(self) -> bool:
+        """Simulated checkout fallback is ONLY permitted in sandbox mode when explicitly opted in."""
+        return bool(self.is_sandbox and settings.SSLCOMMERZ_ALLOW_MOCK_CHECKOUT)
+
+    @property
     def base_url(self) -> str:
         return (
             "https://sandbox.sslcommerz.com"

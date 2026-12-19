@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +34,16 @@ from app.models.audit import (
 )
 from app.models.playbook import CreditPackage, Enterprise, EnterpriseStatus
 from app.models.user import User, UserRole
+from app.services.mock_checkout import (
+    is_mock_session,
+    make_mock_session_key,
+    normalize_mock_channel,
+    render_mock_checkout_html,
+    sign_mock_checkout_token,
+    verify_mock_checkout_token,
+)
 from app.services.payment_fulfillment import (
+    fulfill_approved_payment,
     mark_payment_terminal_state,
     verify_sslcommerz_and_fulfill,
 )
@@ -236,6 +245,7 @@ async def get_payment_gateway_config():
         "gateway": "SSLCOMMERZ",
         "sslcommerz_configured": sslcommerz_service.is_configured(),
         "is_sandbox": sslcommerz_service.is_sandbox,
+        "mock_checkout_fallback_enabled": sslcommerz_service.allow_mock_checkout,
         "supported_channels": [
             "VISA",
             "MasterCard",
@@ -467,6 +477,49 @@ async def initiate_payment(
         await db.rollback()
         raise HTTPException(status_code=503, detail=str(exc))
     except SSLCommerzGatewayError as exc:
+        if sslcommerz_service.allow_mock_checkout:
+            logger.warning(
+                f"[SSLCommerz] Sandbox session failed for {reference_code} ({exc}); "
+                "activating opt-in simulated sandbox checkout fallback."
+            )
+            mock_session_key = make_mock_session_key(reference_code)
+            mock_token = sign_mock_checkout_token(reference_code, settings.SECRET_KEY)
+            mock_gateway_url = (
+                f"{backend_base}/api/payments/mock-checkout"
+                f"?ref={quote(reference_code)}&token={quote(mock_token)}"
+            )
+            payment.gateway_session_key = mock_session_key
+            payment.gateway_status = "MOCK_SESSION_CREATED"
+            payment.admin_note = (
+                f"SSLCommerz sandbox unreachable; simulated sandbox fallback activated ({str(exc)[:200]})"
+            )
+            await _log_payment_action(
+                db,
+                current_user,
+                AuditAction.PAYMENT_INITIATED,
+                payment_id=payment.id,
+                description=(
+                    f"Initiated simulated sandbox fallback {reference_code} for ৳{amount_bdt} "
+                    f"({credits_to_grant + bonus_credits} credits)"
+                ),
+                severity=AuditSeverity.WARNING,
+            )
+            await db.commit()
+            await db.refresh(payment)
+            return {
+                "payment_id": payment.id,
+                "reference_code": payment.reference_code,
+                "amount_bdt": float(payment.amount_bdt),
+                "total_credits": payment.total_credits,
+                "package_name": pkg_name,
+                "expires_at": payment.expires_at,
+                "method": payment.method.value,
+                "gateway_url": mock_gateway_url,
+                "session_key": payment.gateway_session_key,
+                "is_sandbox": True,
+                "is_mock_fallback": True,
+            }
+
         payment.status = PaymentStatus.FAILED
         payment.gateway_status = "SESSION_ERROR"
         payment.admin_note = str(exc)[:500]
@@ -508,7 +561,191 @@ async def initiate_payment(
         "gateway_url": session_resp["gateway_url"],
         "session_key": payment.gateway_session_key,
         "is_sandbox": sslcommerz_service.is_sandbox,
+        "is_mock_fallback": False,
     }
+
+
+# ──────────────────────────────────────────────────────────
+# SIMULATED SANDBOX CHECKOUT FALLBACK (OPT-IN, SANDBOX ONLY)
+# ──────────────────────────────────────────────────────────
+
+@router.get("/mock-checkout", response_class=HTMLResponse, include_in_schema=False)
+async def mock_checkout_page(
+    ref: str = Query(..., min_length=4, max_length=64),
+    token: str = Query(..., min_length=16, max_length=128),
+    db: AsyncSession = Depends(get_db),
+):
+    """Render clearly labeled simulated sandbox checkout page when fallback is enabled."""
+    if not sslcommerz_service.allow_mock_checkout:
+        raise HTTPException(status_code=404, detail="Not found.")
+
+    clean_ref = ref.strip()
+    if not verify_mock_checkout_token(clean_ref, token, settings.SECRET_KEY):
+        raise HTTPException(status_code=403, detail="Invalid checkout session token.")
+
+    row = (
+        await db.execute(
+            select(Payment, CreditPackage.name)
+            .outerjoin(CreditPackage, Payment.package_id == CreditPackage.id)
+            .where(Payment.reference_code == clean_ref)
+        )
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Payment session not found.")
+
+    payment, pkg_name = row
+    if not is_mock_session(payment.gateway_session_key, payment.reference_code):
+        raise HTTPException(status_code=403, detail="Payment is not a simulated sandbox session.")
+
+    backend_base = settings.BACKEND_PUBLIC_URL.rstrip("/")
+    frontend_base = settings.FRONTEND_URL.rstrip("/")
+    page_html = render_mock_checkout_html(
+        reference_code=payment.reference_code,
+        token=token.strip(),
+        package_name=pkg_name or "Credit Top-Up",
+        amount_bdt=payment.amount_bdt,
+        total_credits=payment.total_credits,
+        status_value=payment.status.value,
+        submit_action_url=f"{backend_base}/api/payments/mock-checkout/complete",
+        return_url=f"{frontend_base}/pricing",
+    )
+    return HTMLResponse(content=page_html, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/mock-checkout/complete", include_in_schema=False)
+async def mock_checkout_complete(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Process a simulated sandbox checkout outcome (success/fail/cancel)."""
+    if not sslcommerz_service.allow_mock_checkout:
+        raise HTTPException(status_code=404, detail="Not found.")
+
+    data = await _extract_callback_params(request)
+    clean_ref = str(data.get("ref") or "").strip()
+    token = str(data.get("token") or "").strip()
+    action = str(data.get("action") or "").strip().lower()
+    channel = normalize_mock_channel(str(data.get("channel") or ""))
+
+    if not verify_mock_checkout_token(clean_ref, token, settings.SECRET_KEY):
+        raise HTTPException(status_code=403, detail="Invalid checkout session token.")
+
+    payment = await db.scalar(select(Payment).where(Payment.reference_code == clean_ref))
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment session not found.")
+
+    if not is_mock_session(payment.gateway_session_key, payment.reference_code):
+        raise HTTPException(status_code=403, detail="Payment is not a simulated sandbox session.")
+
+    frontend_base = settings.FRONTEND_URL.rstrip("/")
+
+    # Idempotent handling if already approved
+    if payment.status == PaymentStatus.APPROVED:
+        return RedirectResponse(
+            url=(
+                f"{frontend_base}/pricing?payment=success"
+                f"&ref={quote(payment.reference_code)}"
+                f"&credits={payment.total_credits}"
+            ),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    # Check expiry for pending payments
+    if payment.status == PaymentStatus.PENDING and payment.expires_at:
+        exp = payment.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp < datetime.now(timezone.utc):
+            await mark_payment_terminal_state(
+                db,
+                reference_code=payment.reference_code,
+                target_status=PaymentStatus.FAILED,
+                reason="Simulated sandbox session expired",
+                gateway_status="MOCK_EXPIRED",
+            )
+            await db.commit()
+            return RedirectResponse(
+                url=f"{frontend_base}/pricing?payment=failed&ref={quote(clean_ref)}&reason=expired",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+    if action == "success":
+        if payment.status != PaymentStatus.PENDING:
+            return RedirectResponse(
+                url=f"{frontend_base}/pricing?payment=failed&ref={quote(clean_ref)}&reason=invalid_state",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        amount_str = f"{Decimal(payment.amount_bdt).quantize(Decimal('0.01'))}"
+        val_id = f"MOCKVAL-{payment.reference_code}"
+        bank_tran_id = f"MOCKTXN-{payment.reference_code}"
+        simulated_payload = {
+            "simulated": True,
+            "status": "MOCK_VALIDATED",
+            "tran_id": payment.reference_code,
+            "val_id": val_id,
+            "bank_tran_id": bank_tran_id,
+            "card_type": f"{channel.upper()}-Simulated",
+            "card_issuer": "Simulated Sandbox Gateway",
+            "card_brand": channel,
+            "amount": amount_str,
+            "store_amount": amount_str,
+            "currency": "BDT",
+            "validated_on": datetime.now(timezone.utc).isoformat(),
+        }
+        telemetry = sslcommerz_service.extract_telemetry(simulated_payload)
+        telemetry["gateway_raw_response"] = simulated_payload
+        telemetry["gateway_status"] = "MOCK_VALIDATED"
+
+        result = await fulfill_approved_payment(
+            db,
+            payment.id,
+            admin_note="Approved via Simulated Sandbox Checkout (demo fallback — no real money charged)",
+            gateway_telemetry=telemetry,
+            allowed_statuses=(PaymentStatus.PENDING,),
+        )
+        await db.commit()
+        approved = result["payment"]
+        return RedirectResponse(
+            url=(
+                f"{frontend_base}/pricing?payment=success"
+                f"&ref={quote(approved.reference_code)}"
+                f"&credits={approved.total_credits}"
+            ),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    if action == "fail":
+        await mark_payment_terminal_state(
+            db,
+            reference_code=payment.reference_code,
+            target_status=PaymentStatus.FAILED,
+            reason="Simulated failure on demo sandbox checkout",
+            gateway_status="MOCK_FAILED",
+            raw_payload={"simulated": True, "status": "MOCK_FAILED", "tran_id": payment.reference_code},
+        )
+        await db.commit()
+        return RedirectResponse(
+            url=f"{frontend_base}/pricing?payment=failed&ref={quote(clean_ref)}&reason=simulated_failed",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    if action == "cancel":
+        await mark_payment_terminal_state(
+            db,
+            reference_code=payment.reference_code,
+            target_status=PaymentStatus.CANCELLED,
+            reason="Cancelled on simulated sandbox checkout",
+            gateway_status="MOCK_CANCELLED",
+            raw_payload={"simulated": True, "status": "MOCK_CANCELLED", "tran_id": payment.reference_code},
+        )
+        await db.commit()
+        return RedirectResponse(
+            url=f"{frontend_base}/pricing?payment=cancelled&ref={quote(clean_ref)}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    raise HTTPException(status_code=400, detail="Invalid simulated checkout action.")
 
 
 # ──────────────────────────────────────────────────────────

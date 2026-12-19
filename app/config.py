@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     SSLCOMMERZ_IS_SANDBOX: bool = os.getenv("SSLCOMMERZ_IS_SANDBOX", "true").strip().lower() in (
         "1", "true", "yes", "on"
     )
+    # Opt-in demo fallback when SSLCommerz sandbox is unreachable.
+    # Strictly ignored whenever SSLCOMMERZ_IS_SANDBOX=false (live mode).
+    SSLCOMMERZ_ALLOW_MOCK_CHECKOUT: bool = os.getenv(
+        "SSLCOMMERZ_ALLOW_MOCK_CHECKOUT", "false"
+    ).strip().lower() in ("1", "true", "yes", "on")
     BACKEND_PUBLIC_URL: str = os.getenv("BACKEND_PUBLIC_URL", "http://localhost:7860").rstrip("/")
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 
@@ -173,6 +178,7 @@ BKASH_MERCHANT_NUMBER = settings.BKASH_MERCHANT_NUMBER
 SSLCOMMERZ_STORE_ID = settings.SSLCOMMERZ_STORE_ID
 SSLCOMMERZ_STORE_PASSWD = settings.SSLCOMMERZ_STORE_PASSWD
 SSLCOMMERZ_IS_SANDBOX = settings.SSLCOMMERZ_IS_SANDBOX
+SSLCOMMERZ_ALLOW_MOCK_CHECKOUT = settings.SSLCOMMERZ_ALLOW_MOCK_CHECKOUT
 BACKEND_PUBLIC_URL = settings.BACKEND_PUBLIC_URL
 FRONTEND_URL = settings.FRONTEND_URL
 

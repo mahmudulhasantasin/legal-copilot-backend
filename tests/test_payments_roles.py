@@ -394,3 +394,175 @@ async def test_sslcommerz_callbacks_redirect_cleanly_on_errors(monkeypatch):
     )
     assert resp3.status_code == 303
     assert "payment=failed" in resp3.headers["location"]
+
+
+async def test_mock_checkout_fallback_strictly_gated_and_end_to_end(
+    async_db: AsyncSession, monkeypatch
+):
+    from urllib.parse import parse_qs, urlencode, urlparse
+    from starlette.requests import Request
+    from app.api.payments import mock_checkout_complete, mock_checkout_page
+    from app.config import settings
+    from app.services.mock_checkout import sign_mock_checkout_token
+
+    def make_form_request(path: str, payload: dict) -> Request:
+        body = urlencode(payload).encode("utf-8")
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        return Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": path,
+                "query_string": b"",
+                "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+            },
+            receive=receive,
+        )
+
+    user = User(
+        full_name="Demo Buyer",
+        email="demo.buyer@example.com",
+        phone="01755555555",
+        hashed_password="x",
+        role=UserRole.GENERAL,
+        credit_balance=0,
+        is_active=True,
+        is_verified=True,
+    )
+    pkg = CreditPackage(
+        name="Demo <Script> Pack",
+        tier=CreditPackageTier.STARTER,
+        price_bdt=299.00,
+        base_credits=100,
+        bonus_credits=10,
+        applies_to="ALL",
+        is_active=True,
+    )
+    async_db.add_all([user, pkg])
+    await async_db.commit()
+
+    async def timeout_session(**kwargs):
+        raise SSLCommerzGatewayError("Unable to reach SSLCommerz payment gateway.")
+
+    monkeypatch.setattr(sslcommerz_service, "is_configured", lambda: True)
+    monkeypatch.setattr(sslcommerz_service, "create_session", timeout_session)
+
+    # 1. Default (allow_mock=False) -> still raises 502 Bad Gateway
+    monkeypatch.setattr(settings, "SSLCOMMERZ_IS_SANDBOX", True)
+    monkeypatch.setattr(settings, "SSLCOMMERZ_ALLOW_MOCK_CHECKOUT", False)
+    with pytest.raises(HTTPException) as exc_502:
+        await initiate_payment(
+            InitiatePaymentRequest(package_id=pkg.id),
+            current_user=user,
+            db=async_db,
+        )
+    assert exc_502.value.status_code == 502
+
+    # 2. Live mode (IS_SANDBOX=False) ignores ALLOW_MOCK_CHECKOUT=True
+    monkeypatch.setattr(settings, "SSLCOMMERZ_IS_SANDBOX", False)
+    monkeypatch.setattr(settings, "SSLCOMMERZ_ALLOW_MOCK_CHECKOUT", True)
+    assert sslcommerz_service.allow_mock_checkout is False
+    with pytest.raises(HTTPException) as exc_404:
+        await mock_checkout_page(ref="PAY-LIVE0001", token="x" * 32, db=async_db)
+    assert exc_404.value.status_code == 404
+
+    # 3. Sandbox + Opt-in enabled -> falls back cleanly to mock checkout URL
+    monkeypatch.setattr(settings, "SSLCOMMERZ_IS_SANDBOX", True)
+    monkeypatch.setattr(settings, "SSLCOMMERZ_ALLOW_MOCK_CHECKOUT", True)
+    assert sslcommerz_service.allow_mock_checkout is True
+
+    res = await initiate_payment(
+        InitiatePaymentRequest(package_id=pkg.id),
+        current_user=user,
+        db=async_db,
+    )
+    assert res["is_mock_fallback"] is True
+    parsed = urlparse(res["gateway_url"])
+    qs = parse_qs(parsed.query)
+    ref = qs["ref"][0]
+    token = qs["token"][0]
+    assert parsed.path == "/api/payments/mock-checkout"
+
+    # 4. Bad token rejected with 403
+    with pytest.raises(HTTPException) as exc_tok:
+        await mock_checkout_page(ref=ref, token="0" * 64, db=async_db)
+    assert exc_tok.value.status_code == 403
+
+    # 5. HTML page renders safely (escapes package name) and is clearly labeled
+    page_resp = await mock_checkout_page(ref=ref, token=token, db=async_db)
+    assert page_resp.status_code == 200
+    assert page_resp.headers["cache-control"] == "no-store"
+    html_body = page_resp.body.decode("utf-8")
+    assert "Simulated Sandbox Checkout" in html_body
+    assert "Demo &lt;Script&gt; Pack" in html_body
+    assert "<Script>" not in html_body
+
+    # 6. Simulate success -> approves payment, grants credits atomically, redirects
+    ok_resp = await mock_checkout_complete(
+        make_form_request(
+            "/api/payments/mock-checkout/complete",
+            {"ref": ref, "token": token, "action": "success", "channel": "bKash"},
+        ),
+        db=async_db,
+    )
+    assert ok_resp.status_code == 303
+    assert f"payment=success&ref={ref}&credits=110" in ok_resp.headers["location"]
+    await async_db.refresh(user)
+    assert user.credit_balance == 110
+
+    # 7. Replaying the same success POST is idempotent (no double-credit)
+    replay_resp = await mock_checkout_complete(
+        make_form_request(
+            "/api/payments/mock-checkout/complete",
+            {"ref": ref, "token": token, "action": "success", "channel": "VISA"},
+        ),
+        db=async_db,
+    )
+    assert replay_resp.status_code == 303
+    await async_db.refresh(user)
+    assert user.credit_balance == 110
+
+    # 8. Real SSLCommerz session cannot be completed through mock endpoint
+    real_payment = Payment(
+        user_id=user.id,
+        amount_bdt=Decimal("299.00"),
+        credits_to_grant=100,
+        bonus_credits=10,
+        method=PaymentMethod.SSLCOMMERZ,
+        purpose=PaymentPurpose.CREDIT_TOPUP,
+        reference_code="PAY-REAL0001",
+        gateway_session_key="REAL_SSL_SESSION_KEY",
+        status=PaymentStatus.PENDING,
+    )
+    async_db.add(real_payment)
+    await async_db.commit()
+    real_tok = sign_mock_checkout_token("PAY-REAL0001", settings.SECRET_KEY)
+    with pytest.raises(HTTPException) as exc_real:
+        await mock_checkout_complete(
+            make_form_request(
+                "/api/payments/mock-checkout/complete",
+                {"ref": "PAY-REAL0001", "token": real_tok, "action": "success"},
+            ),
+            db=async_db,
+        )
+    assert exc_real.value.status_code == 403
+
+    # 9. Simulate cancel flow marks payment CANCELLED
+    cancel_res = await initiate_payment(
+        InitiatePaymentRequest(package_id=pkg.id),
+        current_user=user,
+        db=async_db,
+    )
+    c_qs = parse_qs(urlparse(cancel_res["gateway_url"]).query)
+    cancel_resp = await mock_checkout_complete(
+        make_form_request(
+            "/api/payments/mock-checkout/complete",
+            {"ref": c_qs["ref"][0], "token": c_qs["token"][0], "action": "cancel"},
+        ),
+        db=async_db,
+    )
+    assert cancel_resp.status_code == 303
+    assert "payment=cancelled" in cancel_resp.headers["location"]
