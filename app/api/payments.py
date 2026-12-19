@@ -515,7 +515,8 @@ async def initiate_payment(
 # SSLCOMMERZ CALLBACKS & IPN
 # ──────────────────────────────────────────────────────────
 
-@router.api_route("/sslcommerz/success", methods=["POST", "GET"])
+@router.post("/sslcommerz/success", operation_id="sslcommerz_success_callback_post")
+@router.get("/sslcommerz/success", operation_id="sslcommerz_success_callback_get")
 async def sslcommerz_success_callback(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -565,7 +566,8 @@ async def sslcommerz_success_callback(
     return RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
 
 
-@router.api_route("/sslcommerz/fail", methods=["POST", "GET"])
+@router.post("/sslcommerz/fail", operation_id="sslcommerz_fail_callback_post")
+@router.get("/sslcommerz/fail", operation_id="sslcommerz_fail_callback_get")
 async def sslcommerz_fail_callback(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -596,7 +598,8 @@ async def sslcommerz_fail_callback(
     return RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
 
 
-@router.api_route("/sslcommerz/cancel", methods=["POST", "GET"])
+@router.post("/sslcommerz/cancel", operation_id="sslcommerz_cancel_callback_post")
+@router.get("/sslcommerz/cancel", operation_id="sslcommerz_cancel_callback_get")
 async def sslcommerz_cancel_callback(
     request: Request,
     db: AsyncSession = Depends(get_db),

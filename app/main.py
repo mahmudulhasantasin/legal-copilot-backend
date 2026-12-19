@@ -262,7 +262,8 @@ app.include_router(docs_page.router)
 # SYSTEM HEALTH & ROOT
 # ──────────────────────────────────────────────────────────
 
-@app.api_route("/", methods=["GET", "HEAD"], tags=["System"])
+@app.get("/", tags=["System"], operation_id="root_get")
+@app.head("/", tags=["System"], operation_id="root_head")
 async def root():
     return {
         "app": "ContractMind API",
@@ -270,7 +271,8 @@ async def root():
         "docs": "/api/docs"
     }
 
-@app.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
+@app.get("/health", tags=["System"], operation_id="health_check_get")
+@app.head("/health", tags=["System"], operation_id="health_check_head")
 async def health_check(db: AsyncSession = Depends(get_db)):
     """
     ✅ FIX: Real-time health check.

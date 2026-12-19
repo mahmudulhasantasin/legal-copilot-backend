@@ -159,5 +159,5 @@ Client clicks "Verify with Lawyer" (POST /api/contract/{id}/request-verification
 
 ## Risks and unknowns
 1. External MCP Dependency: The citation verification and live precedent search rely on a remote Render instance (`https://bd-legal-mcp-server-z1ea.onrender.com/mcp`), which may incur cold-start latency after inactivity.
-2. OCR Dependency Chain: Production PDF OCR renders pages via `pypdfium2` + `Pillow` and transcribes via `chrome-lens-py`; optional `pdf2image`/`google-cloud-vision` fallbacks are unpinned.
+2. OCR Dependency Chain: Production PDF OCR renders pages via `pypdfium2` + `Pillow` and transcribes via `chrome-lens-py`; optional `pdf2image` fallback is unpinned, `google-cloud-vision` is pinned in `requirements.txt` with transitive guards (`urllib3`, `protobuf`, `google-api-core`) verified via `pip check` on 2026-12-19.
 3. Production Test Suite: Active regression and integration suite lives in `tests/` and runs in CI (`.github/workflows/ci.yml`).
