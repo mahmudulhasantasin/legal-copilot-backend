@@ -4,6 +4,7 @@ import json
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 from app.config import settings
+from app.services.legal_normalizer import check_repealed_citation
 
 # ✅ Official MCP Client imports (handshake + session handled automatically)
 from mcp import ClientSession
@@ -165,7 +166,8 @@ class CitationVerifier:
         verified_sections = []
         all_sections_valid = True
 
-        # 2. Verify Statutory Sections via MCP (single shared session, with local regex fallback)
+        # 2. Verify Statutory Sections via deterministic anti-repeal gate + MCP (with local regex fallback)
+        repealed_entries: List[Dict[str, Any]] = []
         pending_sections: List[Tuple[dict, str, str]] = []
         for sec in cited_sections:
             raw_act_name = str(sec.get("act", ""))
@@ -181,9 +183,25 @@ class CitationVerifier:
                 flags=re.IGNORECASE,
             ).strip()
 
+            repeal_info = check_repealed_citation(act_name, sec_num_clean or None)
+            if repeal_info:
+                repealed_entries.append({
+                    "act": sec.get("act"),
+                    "section": sec.get("section"),
+                    "valid": False,
+                    "currency_status": "repealed",
+                    "replaced_by": repeal_info["replaced_by"],
+                    "repeal_note": repeal_info["note"],
+                    "status": f"Repealed — use '{repeal_info['replaced_by']}' instead",
+                })
+                all_sections_valid = False
+                continue
+
             if not sec_num_clean:
                 continue
             pending_sections.append((sec, act_name, sec_num_clean))
+
+        verified_sections.extend(repealed_entries)
 
         mcp_outcomes: List[Optional[bool]] = [None] * len(pending_sections)
         if pending_sections:

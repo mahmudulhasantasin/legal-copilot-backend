@@ -28,6 +28,7 @@ from app.services.contract_enhancements import (
     run_deal_preference_checks,
 )
 from app.services.verifier import verifier
+from app.services.legal_normalizer import check_repealed_citation
 
 logger = logging.getLogger(__name__)
 
@@ -572,6 +573,29 @@ async def _verify_detected_statutes(
 
         act_hint = _resolve_act_hint(law_str)
         sections = _extract_cited_sections(law_str)
+        # Deterministic anti-repeal currency gate (skip MCP call for repealed laws/sections)
+        repeal_info = check_repealed_citation(law_str, sections[0] if len(sections) == 1 else None)
+        if not repeal_info and sections:
+            for sec in sections:
+                repeal_info = check_repealed_citation(act_hint, sec) or check_repealed_citation(law_str, sec)
+                if repeal_info:
+                    break
+        if not repeal_info:
+            repeal_info = check_repealed_citation(act_hint)
+        if repeal_info:
+            risk["is_statute_verified"] = False
+            risk["verification_status"] = "REPEALED"
+            risk["currency_status"] = "repealed"
+            risk["replaced_by"] = repeal_info["replaced_by"]
+            risk["repeal_note"] = repeal_info["note"]
+            risk["statute_verified_label"] = f"Repealed — Use {repeal_info['replaced_by']}"
+            risk["statute_text"] = ""
+            risk["statute_url"] = resolve_bdlaws_act_url(repeal_info["replaced_by"]) or resolve_bdlaws_act_url(act_hint)
+            if not risk.get("rule_tag") and risk.get("finding_category") == "STATUTORY_VIOLATION":
+                risk["finding_category"] = "COMMERCIAL_EXPOSURE"
+            risk_pairs.append([])
+            continue
+
         pairs = [(act_hint, sec) for sec in sections]
         for p in pairs:
             if p not in unique_pairs:
@@ -610,11 +634,13 @@ async def _verify_detected_statutes(
 
     for risk, pairs in zip(detected_risks, risk_pairs):
         if not pairs:
+            if risk.get("verification_status") in ("PLAYBOOK_RULE", "COMMERCIAL_STANDARD", "REPEALED"):
+                continue
             # Handle statute name without section number (e.g., "Arbitration Act, 2001")
             law_str = str(risk.get("violated_law", ""))
             act_hint = _resolve_act_hint(law_str)
             act_url = resolve_bdlaws_act_url(act_hint)
-            if act_url and risk.get("verification_status") not in ("PLAYBOOK_RULE", "COMMERCIAL_STANDARD"):
+            if act_url:
                 risk["statute_url"] = act_url
                 risk["is_statute_verified"] = False
                 risk["statute_verified_label"] = "Act Referenced (Section Unspecified)"

@@ -18,6 +18,8 @@ from tavily import TavilyClient
 from app.services.vector_store import vector_manager
 from app.config import settings
 from app.services.legal_normalizer import (
+    REPEALED_REPLACEMENTS,
+    check_repealed_citation,
     resolve_act_robust,
     get_section_variants,
     normalize_act,
@@ -399,12 +401,6 @@ async def search_statutes(query: str, act_name: str = "", max_results: int = 5) 
 # ==========================================
 # TOOL 6: Repealed / In-Force Act Checker (Anti-Repeal Shield)
 # ==========================================
-REPEALED_REPLACEMENTS = {
-    "cyber security act, 2023": "সাইবার সুরক্ষা আইন, ২০২৬",
-    "digital security act, 2018": "সাইবার সুরক্ষা আইন, ২০২৬",
-    "copyright act, 2000": "কপিরাইট আইন, ২০২৩",
-}
-
 _bdlaws_index_cache: Optional[List[Dict[str, Any]]] = None
 
 
@@ -432,14 +428,16 @@ def check_act_status(act_name: str) -> Dict[str, Any]:
 
     canonical = resolve_act_robust(raw)
 
-    replaced_by = None
-    candidates = {raw.lower()}
-    if canonical:
-        candidates.add(canonical.lower())
-    for c in candidates:
-        if c in REPEALED_REPLACEMENTS:
-            replaced_by = REPEALED_REPLACEMENTS[c]
-            break
+    repeal_hit = check_repealed_citation(raw)
+    replaced_by = repeal_hit["replaced_by"] if repeal_hit else None
+    if not replaced_by:
+        candidates = {raw.lower()}
+        if canonical:
+            candidates.add(canonical.lower())
+        for c in candidates:
+            if c in REPEALED_REPLACEMENTS:
+                replaced_by = REPEALED_REPLACEMENTS[c]
+                break
 
     def _norm_for_match(s: str) -> str:
         return re.sub(r"\s+", " ", normalize_act(s or "")).strip()

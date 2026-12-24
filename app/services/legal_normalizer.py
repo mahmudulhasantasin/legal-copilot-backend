@@ -347,8 +347,173 @@ for _stem in _LATEST_AMENDMENTS_BY_STEM:
 
 _SUCCESSOR_ACTS = {
     "সাইবার নিরাপত্তা আইন, ২০২৩": ["সাইবার সুরক্ষা আইন, ২০২৬"],
+    "ডিজিটাল নিরাপত্তা আইন, ২০১৮": ["সাইবার সুরক্ষা আইন, ২০২৬"],
+    "মানব পাচার প্রতিরোধ ও দমন আইন, ২০১২": ["মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬"],
+    "কপিরাইট আইন, ২০০০": ["কপিরাইট আইন, ২০২৩"],
     "The Muslim Personal Law (Shariat) Application Act, 1937": ["The Muslim Family Laws Ordinance, 1961"],
 }
+
+# Single source of truth for deterministically repealed Bangladesh statutes/ordinances.
+# Every successor & repeal clause below is verified against `data/laws/`.
+REPEALED_REPLACEMENTS = {
+    "cyber security act, 2023": "সাইবার সুরক্ষা আইন, ২০২৬",
+    "digital security act, 2018": "সাইবার সুরক্ষা আইন, ২০২৬",
+    "copyright act, 2000": "কপিরাইট আইন, ২০২৩",
+    "prevention and suppression of human trafficking act, 2012": "মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬",
+    "human trafficking act, 2012": "মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬",
+    "সাইবার নিরাপত্তা আইন, ২০২৩": "সাইবার সুরক্ষা আইন, ২০২৬",
+    "ডিজিটাল নিরাপত্তা আইন, ২০১৮": "সাইবার সুরক্ষা আইন, ২০২৬",
+    "সাইবার সুরক্ষা অধ্যাদেশ, ২০২৫": "সাইবার সুরক্ষা আইন, ২০২৬",
+    "সাইবার সুরক্ষা (সংশোধন) অধ্যাদেশ, ২০২৫": "সাইবার সুরক্ষা আইন, ২০২৬",
+    "মানব পাচার প্রতিরোধ ও দমন আইন, ২০১২": "মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬",
+    "মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন অধ্যাদেশ, ২০২৬": "মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬",
+    "কপিরাইট আইন, ২০০০": "কপিরাইট আইন, ২০২৩",
+}
+
+_REPEAL_NOTES = {
+    "cyber security act 2023": "Repealed by সাইবার সুরক্ষা আইন, ২০২৬ (Section ৫০(১)).",
+    "সাইবার নিরাপত্তা আইন 2023": "Repealed by সাইবার সুরক্ষা আইন, ২০২৬ (Section ৫০(১)).",
+    "digital security act 2018": "Repealed by Cyber Security Act, 2023 (Section ৫৯(১)); superseded by সাইবার সুরক্ষা আইন, ২০২৬.",
+    "ডিজিটাল নিরাপত্তা আইন 2018": "Repealed by সাইবার নিরাপত্তা আইন, ২০২৩ (Section ৫৯(১)); superseded by সাইবার সুরক্ষা আইন, ২০২৬.",
+    "সাইবার সুরক্ষা অধ্যাদেশ 2025": "Repealed by সাইবার সুরক্ষা আইন, ২০২৬ (Section ৫১(১)).",
+    "সাইবার সুরক্ষা সংশোধন অধ্যাদেশ 2025": "Repealed by সাইবার সুরক্ষা আইন, ২০২৬ (Section ৫১(১)).",
+    "prevention and suppression of human trafficking act 2012": "Repealed by মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬ (Section ৬৪(১)).",
+    "human trafficking act 2012": "Repealed by মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬ (Section ৬৪(১)).",
+    "মানব পাচার প্রতিরোধ ও দমন আইন 2012": "Repealed by মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬ (Section ৬৪(১)).",
+    "মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন অধ্যাদেশ 2026": "Repealed by মানব পাচার ও অভিবাসী চোরাচালান প্রতিরোধ ও দমন আইন, ২০২৬ (Section ৬৫(১)).",
+    "copyright act 2000": "Repealed by কপিরাইট আইন, ২০২৩ (Section ১২৭(১)).",
+    "কপিরাইট আইন 2000": "Repealed by কপিরাইট আইন, ২০২৩ (Section ১২৭(১)).",
+}
+
+# Section-level repeals for acts that remain partially in force.
+_REPEALED_SECTIONS = {
+    "information and communication technology act 2006": (
+        {"54", "55", "56", "57"},
+        "সাইবার সুরক্ষা আইন, ২০২৬",
+        "Sections 54–57 of the ICT Act, 2006 were repealed/omitted; cite the corresponding cyber-offence provisions of সাইবার সুরক্ষা আইন, ২০২৬.",
+    ),
+    "ict act 2006": (
+        {"54", "55", "56", "57"},
+        "সাইবার সুরক্ষা আইন, ২০২৬",
+        "Sections 54–57 of the ICT Act, 2006 were repealed/omitted; cite the corresponding cyber-offence provisions of সাইবার সুরক্ষা আইন, ২০২৬.",
+    ),
+    "তথ্য ও যোগাযোগ প্রযুক্তি আইন 2006": (
+        {"54", "55", "56", "57"},
+        "সাইবার সুরক্ষা আইন, ২০২৬",
+        "Sections 54–57 of তথ্য ও যোগাযোগ প্রযুক্তি আইন, ২০০৬ were repealed/omitted; cite the corresponding provisions of সাইবার সুরক্ষা আইন, ২০২৬.",
+    ),
+}
+
+
+def _norm_repeal_key(text: str) -> str:
+    """Punctuation/case/digit-normalized key keeping explicit enactment year intact."""
+    norm = normalize_act(unicodedata.normalize("NFC", str(text or "")))
+    if norm.startswith("the "):
+        norm = norm[4:].strip()
+    return norm
+
+
+_NORMALIZED_REPEALED_REPLACEMENTS = {
+    _norm_repeal_key(k): v for k, v in REPEALED_REPLACEMENTS.items()
+}
+
+
+def _extract_base_section_num(section: Optional[str]) -> str:
+    if not section:
+        return ""
+    norm = normalize_section(str(section))
+    if not norm:
+        return ""
+    m = re.match(r"(\d+[A-Za-z]?)", norm)
+    return m.group(1) if m else ""
+
+
+def check_repealed_citation(
+    act_name: str,
+    section: Optional[str] = None,
+) -> Optional[dict]:
+    """
+    Deterministic currency gate for repealed Bangladesh acts and sections.
+    Returns metadata dict `{status, replaced_by, note, scope}` when repealed,
+    or `None` when not known to be repealed.
+    """
+    raw = (act_name or "").strip()
+    if not raw:
+        return None
+
+    # Strip trailing inline amendment/section annotations for clean act matching
+    cleaned_raw = re.sub(r"\s*\(as amended by [^)]+\)", "", raw, flags=re.IGNORECASE).strip()
+    raw_year = extract_year(cleaned_raw)
+
+    # Candidate act keys (exact raw + year-stripped comma/section tail + canonical only if year matches)
+    keys_to_check: List[str] = []
+    seen_keys: Set[str] = set()
+
+    def _add_key(candidate: str) -> None:
+        k = _norm_repeal_key(candidate)
+        if k and k not in seen_keys:
+            seen_keys.add(k)
+            keys_to_check.append(k)
+
+    _add_key(cleaned_raw)
+    # Also handle combined strings like "Digital Security Act, 2018, Section 25"
+    act_head = re.split(r"(?:,\s*|\s+)(?:section|sec\.?|article|art\.?|s\.|ধারা)\b", cleaned_raw, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    if act_head and act_head != cleaned_raw:
+        _add_key(act_head)
+
+    resolved = resolve_act_robust(act_head or cleaned_raw)
+    if resolved:
+        resolved_year = extract_year(resolved)
+        # Never let a year-less fallback swap an explicit newer enactment (e.g. 2026) onto an older repealed act
+        if raw_year is None or resolved_year is None or raw_year == resolved_year:
+            _add_key(resolved)
+
+    # 1. Check whole-act repeals first (exact normalized key OR contained full repealed title with year)
+    for k in keys_to_check:
+        if k in _NORMALIZED_REPEALED_REPLACEMENTS:
+            replaced_by = _NORMALIZED_REPEALED_REPLACEMENTS[k]
+            return {
+                "status": "repealed",
+                "scope": "act",
+                "replaced_by": replaced_by,
+                "note": _REPEAL_NOTES.get(k, f"Repealed; cite '{replaced_by}' instead."),
+            }
+
+    # Check if a whole-act repealed title appears embedded inside a longer citation string
+    raw_norm = _norm_repeal_key(cleaned_raw)
+    for r_key, replaced_by in _NORMALIZED_REPEALED_REPLACEMENTS.items():
+        if r_key and len(r_key) >= 12 and re.search(rf"(?:^|\s){re.escape(r_key)}(?:\s|$)", raw_norm):
+            return {
+                "status": "repealed",
+                "scope": "act",
+                "replaced_by": replaced_by,
+                "note": _REPEAL_NOTES.get(r_key, f"Repealed; cite '{replaced_by}' instead."),
+            }
+
+    # 2. Check section-level repeals (e.g. ICT Act, 2006 s.54-57)
+    sec_text = section if section is not None else cleaned_raw
+    base_sec = _extract_base_section_num(sec_text)
+    if base_sec:
+        for k in keys_to_check:
+            entry = _REPEALED_SECTIONS.get(k)
+            if entry and base_sec in entry[0]:
+                _, replaced_by, note = entry
+                return {
+                    "status": "repealed",
+                    "scope": "section",
+                    "replaced_by": replaced_by,
+                    "note": note,
+                }
+        for s_key, (sec_set, replaced_by, note) in _REPEALED_SECTIONS.items():
+            if base_sec in sec_set and re.search(rf"(?:^|\s){re.escape(s_key)}(?:\s|$)", raw_norm):
+                return {
+                    "status": "repealed",
+                    "scope": "section",
+                    "replaced_by": replaced_by,
+                    "note": note,
+                }
+
+    return None
 
 
 def latest_amendments_for(act_name: str, limit: int = 2) -> List[str]:
