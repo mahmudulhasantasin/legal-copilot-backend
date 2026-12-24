@@ -5,6 +5,7 @@ import io
 import logging
 import os
 import re
+import struct
 import wave
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -73,13 +74,44 @@ _SUSPICIOUS_GROQ_LANGS = {
 }
 _SILENCE_MARKERS = {
     "", "empty string", "(empty string)", "[empty]", "(silence)",
-    "[silence]", "silence", "none", "null", "n/a",
+    "[silence]", "silence", "(no speech)", "[no speech]", "no speech",
+    "(blank audio)", "[blank_audio]", "[blank audio]", "blank audio",
+    "(music)", "[music]", "(noise)", "[noise]", "(static)", "[static]",
+    "none", "null", "n/a", "na",
 }
 _WHISPER_HALLUCINATIONS = {
-    "thank you", "thank you.", "thanks for watching", "thanks for watching.",
-    "thank you for watching", "thank you for watching.", "you", "bye", "bye.",
-    "subscribe", "subtitles by", "...", "ধন্যবাদ", "ধন্যবাদ।",
+    "thank you", "thank you very much", "thanks", "thanks for watching",
+    "thank you for watching", "thanks for listening", "thank you for listening",
+    "you", "bye", "bye bye", "goodbye", "see you", "see you next time",
+    "subscribe", "please subscribe", "like and subscribe",
+    "subtitles by", "amara.org", "mbc", "okay", "ok", "oh", "um", "uh", "hmm",
+    "ধন্যবাদ", "আপনাকে ধন্যবাদ", "সবাইকে ধন্যবাদ", "ধন্যবাদ সবাইকে",
+    "দেখার জন্য ধন্যবাদ", "শোনার জন্য ধন্যবাদ", "সাবস্ক্রাইব",
 }
+_HALLUCINATION_SUBSTRINGS = (
+    "subtitles by",
+    "transcribed by",
+    "translated by",
+    "captions by",
+    "amara.org",
+    "thanks for watching",
+    "thank you for watching",
+    "thanks for listening",
+    "thank you for listening",
+    "please subscribe",
+    "like and subscribe",
+    "সাবটাইটেল",
+    "দেখার জন্য ধন্যবাদ",
+    "শোনার জন্য ধন্যবাদ",
+)
+_PROMPT_ECHO_TEXTS = (
+    LEGAL_STT_PROMPT_BN,
+    LEGAL_STT_PROMPT_AUTO,
+    LEGAL_STT_PROMPT_EN,
+)
+_WORD_RE = re.compile(r"[\w\u0980-\u09FF]+")
+_PUNCT_STRIP_CHARS = " .।!?,;:'\"-—–…()[]{}"
+_SILENT_WAV_RMS_THRESHOLD = 0.008
 
 ALLOWED_AUDIO_EXTENSIONS = {
     ".webm",
@@ -203,6 +235,43 @@ def normalize_stt_language(language: Optional[str]) -> Optional[str]:
     )
 
 
+def _normalize_for_echo_check(text: str) -> str:
+    return " ".join(_WORD_RE.findall((text or "").lower()))
+
+
+_NORMALIZED_PROMPTS = tuple(
+    p for p in (_normalize_for_echo_check(item) for item in _PROMPT_ECHO_TEXTS) if p
+)
+_PROMPT_TOKEN_LISTS = tuple(p.split() for p in _NORMALIZED_PROMPTS)
+
+
+def _is_prompt_echo(text: str) -> bool:
+    """Detect when Whisper/Gemini echoes our STT prompt or legacy example text on silence."""
+    norm = _normalize_for_echo_check(text)
+    if not norm:
+        return False
+    tokens = norm.split()
+    if len(tokens) < 4:
+        return False
+    for prompt_norm in _NORMALIZED_PROMPTS:
+        if len(norm) >= 22 and norm in prompt_norm:
+            return True
+    # Check for 5+ consecutive tokens copied straight from any STT prompt
+    ngram_size = 5
+    if len(tokens) >= ngram_size:
+        token_ngrams = {
+            tuple(tokens[i : i + ngram_size])
+            for i in range(len(tokens) - ngram_size + 1)
+        }
+        for p_tokens in _PROMPT_TOKEN_LISTS:
+            if len(p_tokens) < ngram_size:
+                continue
+            for j in range(len(p_tokens) - ngram_size + 1):
+                if tuple(p_tokens[j : j + ngram_size]) in token_ngrams:
+                    return True
+    return False
+
+
 def _clean_transcript_text(text: Optional[str]) -> str:
     cleaned = (text or "").strip()
     if len(cleaned) >= 2 and (
@@ -210,10 +279,88 @@ def _clean_transcript_text(text: Optional[str]) -> str:
         or (cleaned[0] == "'" and cleaned[-1] == "'")
     ):
         cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return ""
+    if not _WORD_RE.search(cleaned):
+        return ""
     lowered = cleaned.lower()
-    if lowered in _SILENCE_MARKERS or lowered in _WHISPER_HALLUCINATIONS:
+    stripped = lowered.strip(_PUNCT_STRIP_CHARS)
+    if (
+        lowered in _SILENCE_MARKERS
+        or stripped in _SILENCE_MARKERS
+        or lowered in _WHISPER_HALLUCINATIONS
+        or stripped in _WHISPER_HALLUCINATIONS
+    ):
+        return ""
+    if any(sub in lowered for sub in _HALLUCINATION_SUBSTRINGS):
+        return ""
+    if _is_prompt_echo(cleaned):
         return ""
     return cleaned
+
+
+def _seg_field(seg: Any, key: str) -> Any:
+    if isinstance(seg, dict):
+        return seg.get(key)
+    return getattr(seg, key, None)
+
+
+def _extract_whisper_text(resp: Any) -> tuple[str, bool]:
+    """Extract transcript from Groq Whisper verbose_json, filtering no-speech/hallucinated segments."""
+    segments = getattr(resp, "segments", None)
+    if isinstance(segments, list) and segments:
+        kept_parts: list[str] = []
+        for seg in segments:
+            no_speech_prob = _seg_field(seg, "no_speech_prob")
+            avg_logprob = _seg_field(seg, "avg_logprob")
+            compression_ratio = _seg_field(seg, "compression_ratio")
+
+            if no_speech_prob is not None and float(no_speech_prob) >= 0.75:
+                continue
+            if (
+                no_speech_prob is not None
+                and avg_logprob is not None
+                and float(no_speech_prob) >= 0.55
+                and float(avg_logprob) < -0.95
+            ):
+                continue
+            if avg_logprob is not None and float(avg_logprob) < -1.5:
+                continue
+            if compression_ratio is not None and float(compression_ratio) > 2.4:
+                continue
+
+            seg_text = _clean_transcript_text(_seg_field(seg, "text"))
+            if seg_text:
+                kept_parts.append(seg_text)
+
+        joined = _clean_transcript_text(" ".join(kept_parts))
+        return joined, not bool(joined)
+
+    text = _clean_transcript_text(getattr(resp, "text", None))
+    return text, not bool(text)
+
+
+def _is_silent_wav(audio_bytes: bytes) -> bool:
+    """Return True if uncompressed 16-bit PCM WAV audio has near-zero energy (silence)."""
+    if len(audio_bytes) < 44 or audio_bytes[:4] != b"RIFF":
+        return False
+    try:
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            if wf.getsampwidth() != 2:
+                return False
+            n_frames = wf.getnframes()
+            if n_frames <= 0:
+                return True
+            raw = wf.readframes(min(n_frames, 16000 * 30))
+        count = len(raw) // 2
+        if count <= 0:
+            return True
+        samples = struct.unpack(f"<{count}h", raw[: count * 2])
+        sum_sq = sum(s * s for s in samples)
+        rms = (sum_sq / count) ** 0.5 / 32768.0
+        return rms < _SILENT_WAV_RMS_THRESHOLD
+    except Exception:
+        return False
 
 
 def _select_groq_prompt(language: Optional[str]) -> str:
@@ -229,8 +376,10 @@ def _is_suspicious_groq_result(
     raw_lang: str,
     norm_lang: Optional[str],
 ) -> Optional[str]:
+    # Empty/silence results are valid and must NOT trigger Gemini or forced-'bn' retries
+    # (retrying silent audio encourages Whisper/LLMs to hallucinate text).
     if not text:
-        return "empty or hallucinated transcript"
+        return None
     if _DISALLOWED_GROQ_SCRIPT_RE.search(text):
         return "disallowed non-Bengali script detected"
     if norm_lang != "en" and raw_lang in _SUSPICIOUS_GROQ_LANGS:
@@ -249,8 +398,7 @@ def _build_gemini_stt_prompt(language: Optional[str]) -> str:
             "(Bengali mixed with English words and Bangladesh legal terminology). "
             "Write all Bengali words in standard Bengali script (বাংলা), and keep "
             "spoken English words, statute titles, acronyms, and numbers accurately in "
-            "English (e.g., Contract Act 1872, Labour Act, Penal Code, CrPC, CPC, "
-            "Section 138, notice, termination, bail, cheque dishonour)."
+            "English."
         )
     elif language == "en":
         lang_instruction = (
@@ -263,9 +411,7 @@ def _build_gemini_stt_prompt(language: Optional[str]) -> str:
             "Banglish (mixed Bengali and English code-switching in the same sentence), "
             "or English. Detect the language naturally: write spoken Bengali words in "
             "clean standard Bengali script (বাংলা) and keep spoken English words, "
-            "legal Act names, acronyms, and section numbers in English (for example: "
-            "'আমার employer notice ছাড়া চাকরি থেকে বাদ দিয়েছে, Labour Act-এর কোন ধারা প্রযোজ্য?' "
-            "or 'Section 138 অনুযায়ী cheque dishonour হলে কী শাস্তি হয়?'). "
+            "legal Act names, acronyms, and section numbers in English. "
             "If the entire query is in English, write it in clean English."
         )
 
@@ -275,7 +421,8 @@ def _build_gemini_stt_prompt(language: Optional[str]) -> str:
         f"{lang_instruction} "
         "Never transliterate Bengali speech into Hindi, Devanagari, Urdu, or Arabic script. "
         "Return ONLY the plain transcript text with no commentary, quotes, or markdown. "
-        "If there is only silence, breathing, or unintelligible background noise, return an empty string."
+        "If there is no clear human speech (only silence, breathing, clicks, or background noise), "
+        "return an empty string. Never invent, guess, or copy words from these instructions."
     )
 
 
@@ -331,10 +478,11 @@ async def _transcribe_with_groq(
             else:
                 raise
 
-    text = _clean_transcript_text(getattr(resp, "text", None))
+    text, no_speech = _extract_whisper_text(resp)
     raw_lang = (getattr(resp, "language", None) or "").strip().lower()
     return {
         "text": text,
+        "no_speech": no_speech,
         "provider": "groq",
         "model": stt_model,
         "raw_language": raw_lang,
@@ -427,6 +575,15 @@ async def transcribe_audio(
 
     safe_filename, clean_mime = normalize_audio_upload(filename, content_type)
     norm_lang = normalize_stt_language(language)
+
+    if clean_mime == "audio/wav" and _is_silent_wav(audio_bytes):
+        logger.info("[Voice STT] Skipping silent WAV audio (near-zero RMS energy).")
+        return {
+            "text": "",
+            "language": norm_lang or "en",
+            "provider": "local-vad",
+            "model": "rms-silence-gate",
+        }
 
     groq_ready = bool(_resolve_setting("GROQ_API_KEY") and AsyncGroq is not None)
     gemini_ready = bool(

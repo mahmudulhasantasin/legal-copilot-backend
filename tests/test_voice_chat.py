@@ -532,3 +532,126 @@ async def test_gemini_stt_uses_proxy_base_url_and_secret(monkeypatch):
     assert captured["http_options"].headers == {"x-proxy-secret": "secret-token-123"}
 
 
+def test_clean_transcript_text_filters_hallucinations_and_prompt_echoes():
+    # Classic Whisper silence hallucinations (with/without punctuation)
+    assert voice_svc._clean_transcript_text("Thank you for watching.") == ""
+    assert voice_svc._clean_transcript_text("Subtitles by Amara.org") == ""
+    assert voice_svc._clean_transcript_text("ধন্যবাদ।") == ""
+    assert voice_svc._clean_transcript_text("দেখার জন্য ধন্যবাদ!") == ""
+    assert voice_svc._clean_transcript_text("[BLANK_AUDIO]") == ""
+    assert voice_svc._clean_transcript_text("...") == ""
+
+    # Prompt echoing on silence
+    assert voice_svc._clean_transcript_text(voice_svc.LEGAL_STT_PROMPT_BN) == ""
+    assert voice_svc._clean_transcript_text(
+        "বাংলাদেশের আইন, ধারা, অনুচ্ছেদ, চুক্তি, মামলা, নোটিশ"
+    ) == ""
+    assert voice_svc._clean_transcript_text(
+        "Contract Act 1872, Bangladesh Labour Act 2006, Penal Code 1860"
+    ) == ""
+
+    # Real legal queries must NOT be dropped
+    assert voice_svc._clean_transcript_text("Contract Act 1872 Section 27") == (
+        "Contract Act 1872 Section 27"
+    )
+    assert voice_svc._clean_transcript_text(
+        "আমার চাকরি থেকে নোটিশ ছাড়া বরখাস্ত করেছে"
+    ) == "আমার চাকরি থেকে নোটিশ ছাড়া বরখাস্ত করেছে"
+
+
+def test_gemini_stt_prompt_has_no_full_example_questions():
+    auto_prompt = voice_svc._build_gemini_stt_prompt(None)
+    assert "employer notice" not in auto_prompt
+    assert "cheque dishonour" not in auto_prompt
+    assert "no clear human speech" in auto_prompt
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_does_not_retry_on_whisper_no_speech(monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "STT_PROVIDER", "groq")
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    mock_groq_create = AsyncMock(
+        return_value=SimpleNamespace(
+            text="বাংলাদেশের আইন ধারা চুক্তি মামলা",
+            language="bn",
+            segments=[
+                {
+                    "text": "বাংলাদেশের আইন ধারা চুক্তি মামলা",
+                    "no_speech_prob": 0.91,
+                    "avg_logprob": -1.15,
+                    "compression_ratio": 1.1,
+                }
+            ],
+        )
+    )
+    mock_groq_client = MagicMock()
+    mock_groq_client.__aenter__ = AsyncMock(return_value=mock_groq_client)
+    mock_groq_client.__aexit__ = AsyncMock(return_value=None)
+    mock_groq_client.audio.transcriptions.create = mock_groq_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_groq_client))
+
+    mock_gen = AsyncMock(return_value=SimpleNamespace(text="should not be called"))
+    mock_gemini_client = MagicMock()
+    mock_gemini_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_gemini_client)),
+    )
+
+    res = await voice_svc.transcribe_audio(
+        b"OggS" + b"\x00" * 256,
+        filename="silence.webm",
+        content_type="audio/webm",
+        language="auto",
+    )
+    assert res["text"] == ""
+    assert res["provider"] == "groq"
+    assert mock_groq_create.await_count == 1
+    mock_gen.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_skips_silent_wav_before_calling_providers(monkeypatch):
+    import wave
+
+    monkeypatch.setattr(voice_svc.settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(voice_svc.settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    mock_groq_create = AsyncMock()
+    mock_groq_client = MagicMock()
+    mock_groq_client.__aenter__ = AsyncMock(return_value=mock_groq_client)
+    mock_groq_client.__aexit__ = AsyncMock(return_value=None)
+    mock_groq_client.audio.transcriptions.create = mock_groq_create
+    monkeypatch.setattr(voice_svc, "AsyncGroq", MagicMock(return_value=mock_groq_client))
+
+    mock_gen = AsyncMock()
+    mock_gemini_client = MagicMock()
+    mock_gemini_client.aio.models.generate_content = mock_gen
+    monkeypatch.setattr(
+        voice_svc,
+        "genai",
+        SimpleNamespace(Client=MagicMock(return_value=mock_gemini_client)),
+    )
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 8000)
+
+    res = await voice_svc.transcribe_audio(
+        buf.getvalue(),
+        filename="silent.wav",
+        content_type="audio/wav",
+        language="auto",
+    )
+    assert res["text"] == ""
+    assert res["provider"] == "local-vad"
+    mock_groq_create.assert_not_awaited()
+    mock_gen.assert_not_awaited()
+
+
