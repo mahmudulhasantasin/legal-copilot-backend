@@ -10,7 +10,7 @@
 [![Backend CI](https://github.com/mahmudulhasantasin/legal-copilot-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/mahmudulhasantasin/legal-copilot-backend/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-red)](LICENSE)
 
-> **Sovereign AI Legal Intelligence, Autonomous Contract Risk Defense & Verified Human-in-the-Loop (HITL) Advocate Marketplace Backend for Bangladesh Law.**  
+> **AI Legal Intelligence, Contract Risk Defense & Verified Human-in-the-Loop (HITL) Advocate Marketplace Backend — Bangladesh (Qdrant RAG) + Saudi Arabia Phase 1 (JSON-direct Diaspora Pack).**  
 > Built by **Team Outliers** for the **International AI Builders Congress 2026** under **Domain 10: JusticeSphere AI — Legal, Compliance & Trust Technologies** (*Challenge: ContractMind*).
 
 ---
@@ -20,12 +20,14 @@
 - [Official Production Links & Demo Video](#-official-production-links--demo-video)
 - [System Architecture Specification](#-system-architecture-specification)
 - [Core AI & Engineering Engines](#-core-ai--engineering-engines)
+- [Multi-Jurisdiction Expansion: Saudi Arabia Pack (Phase 1)](#-multi-jurisdiction-expansion-saudi-arabia-pack-phase-1)
+- [Completed Milestones & Roadmap (What We Built & What's Next)](#-completed-milestones--roadmap-what-we-built--whats-next)
 - [Feature-to-Code & Test Verification Matrix](#-feature-to-code--test-verification-matrix)
 - [Security Hardening: Self-Review & Regression Tests](#-security-hardening-self-review--regression-tests)
 - [API Surface Specification (146 Paths, 165 Operations, 81 Schemas)](#-api-surface-specification-146-paths-165-operations-81-schemas)
 - [Environment Variables Reference](#-environment-variables-reference)
 - [Local Setup, Docker & Deployment](#-local-setup-docker--deployment)
-- [Automated Testing (202 Cases) & Benchmark QA (126 Cases)](#-automated-testing-202-cases--benchmark-qa-126-cases)
+- [Automated Testing (261 Cases) & Benchmark QA (126 Cases)](#-automated-testing-261-cases--benchmark-qa-126-cases)
 - [AI Development Lifecycle (AI-DLC) & Governance](#-ai-development-lifecycle-ai-dlc--governance)
 - [Team Outliers](#-team-outliers)
 - [License & Intellectual Property](#-license--intellectual-property)
@@ -37,10 +39,10 @@
 Legal intelligence and contract risk auditing in Bangladesh face severe structural friction:
 1. **Judicial Backlog & Manual Statute Discovery**: **4.64 million cases** are pending across Bangladesh's judiciary (Parliamentary disclosure via *The Daily Star*, 31 March 2026), while practitioners manually cross-reference **1,384+ Acts** across the Ministry of Law portal (`bdlaws.minlaw.gov.bd`).
 2. **Asymmetric Contracting & Unenforceable Clauses**: Freelancers and MSMEs frequently sign agreements containing void non-competes (**§ 27 Contract Act, 1872**), unlawful termination terms (**§ 26 Bangladesh Labour Act, 2006**), or improper stamp duties (**Stamp Act, 1899**).
-3. **LLM Hallucinations & Repealed Law Hazards**: Generic LLMs fabricate non-existent sections, apply foreign Indian/US law, or cite repealed statutes (e.g., Digital Security Act, 2018 after its replacement by the Cyber Security Act, 2023).
-4. **Diaspora Legal Inaccessibility**: **8.7 million Bangladeshi workers abroad** (IOM Migration Snapshot 2024 / UN DESA) lack transparent access to verified Bangladeshi advocates.
+3. **LLM Hallucinations & Repealed Law Hazards**: Generic LLMs fabricate non-existent sections, apply foreign Indian/US law, or cite repealed/superseded statutes (e.g., Digital Security Act, 2018 / Cyber Security Act, 2023 / Cyber Security Ordinance, 2025 — superseded by the *Cyber Security Act, 2026* / `সাইবার সুরক্ষা আইন, ২০২৬`).
+4. **Diaspora Legal Inaccessibility (Saudi Wedge)**: **8.7 million Bangladeshi workers abroad** (IOM Migration Snapshot 2024 / UN DESA) — including **~3.5 million in Saudi Arabia** (**752,715 departed in 2025**, BMET via *Arab News*, Jan 2026) — lack affordable, understandable access to local labour/residency law and verified support channels.
 
-**Advotech Copilot (`legal-copilot-backend`)** addresses these gaps through deterministic statutory guardrails, LangGraph state machines, dual-path Qdrant vector + alias retrieval, sandboxed OCR ingestion, server-side PII defense-in-depth, HITL advocate dispatch with APScheduler SLAs, and an atomic SSLCommerz v4 credit ledger. (Frontend repository: [`mahmudulhasantasin/Outliers`](https://github.com/mahmudulhasantasin/Outliers).)
+**Advotech Copilot (`legal-copilot-backend`)** addresses these gaps through deterministic statutory & repealed-law guardrails, LangGraph state machines, dual-path Qdrant vector + alias retrieval (BD), an isolated **Saudi Arabia Phase 1 JSON-direct pack** (`781` articles + `182` regulations), sandboxed OCR ingestion, server-side PII defense-in-depth, HITL advocate dispatch with APScheduler SLAs, and an atomic SSLCommerz v4 credit ledger. (Frontend repository: [`mahmudulhasantasin/Outliers`](https://github.com/mahmudulhasantasin/Outliers).)
 
 ---
 
@@ -78,6 +80,7 @@ graph TD
 
     Retriever --> Qdrant[("Qdrant Cloud\nbd_laws_e5_small (384d Cosine)")]
     Retriever --> Gazette[("Bangladesh Code Corpus\n38,378 Sections / 1,384 Acts / 3,791 Aliases")]
+    QA -->|"jurisdiction='sa' (isolated)"| SaudiStore[("Saudi JSON-Direct Pack\n781 Articles + 182 Regs = 963 Docs")]
 
     QA --> Guardrail{"Deterministic Verifier\n& FastMCP (8 Public Tools)"}
     Audit --> Guardrail
@@ -116,6 +119,14 @@ erDiagram
         int token_version
         int otp_failed_attempts
         datetime otp_locked_until
+    }
+
+    chat_sessions {
+        int id PK
+        int user_id FK
+        string session_mode
+        string jurisdiction "bd (default) | sa (Saudi Phase 1)"
+        int message_count
     }
 
     contracts {
@@ -170,7 +181,7 @@ erDiagram
 ```text
 Upload (PDF/DOCX/PNG/JPG/TXT) -> Magic-Byte & Size Caps -> Sandboxed Subprocess Parser
       -> Digital Trust Gate / Chrome Lens OCR (pypdfium2 + Pillow)
-      -> Server-Side PII Scrubbing -> AST Clause Segmenter (8 Domains + Boilerplate Skip)
+      -> Server-Side PII Scrubbing -> AST Clause Segmenter (10 Contract Domains + Boilerplate Skip)
       -> Parallel Clause Audit (Batches of 4) + Missing Provision & Stamp Act 1899 Check
       -> Enterprise Playbook 2nd Pass + Quick Deal Preferences + Cross-Clause Conflict Pass
       -> Verbatim Quote Grounding -> SHA-256 Memo Cache -> Redlined DOCX / HMAC Share Link
@@ -220,12 +231,61 @@ Built with FastMCP (`mcp<2.0.0`, stateless Streamable HTTP + `json_response=True
 
 ---
 
+## 🌍 Multi-Jurisdiction Expansion: Saudi Arabia Pack (Phase 1)
+
+Live inside this backend (`app/services/saudi_laws.py`, `data/laws/saudi/` — **JSON-direct, no Qdrant/embeddings yet**), serving **~3.5M Bangladeshis living/working in Saudi Arabia** (**752,715 departed in 2025**, BMET via *Arab News*, Jan 2026):
+
+| Law Key | Law (Bangla) | Category | Articles | Nested Regs |
+|---|---|---|---:|---:|
+| `labor` | সৌদি শ্রম আইন (*نظام العمل*) | `labor` | 250 | 0 |
+| `ijraat` | ফৌজদারি কার্যবিধি আইন (*نظام الإجراءات الجزائية*) | `criminal` | 222 | 182 |
+| `basic` | শাসনব্যবস্থার মৌলিক আইন (*النظام الأساسي للحكم*) | `basic` | 83 | 0 |
+| `drugs` | মাদকদ্রব্য ও মনোপ্রভাবক পদার্থ নিয়ন্ত্রণ আইন | `criminal` | 74 | 0 |
+| `iqama` | ইকামা (বসবাস) আইন (*نظام الإقامة*) | `expat` | 68 | 0 |
+| `bribery` | ঘুষবিরোধী আইন | `criminal` | 23 | 0 |
+| `tasattur` | বেনামি ব্যবসা (তাসাত্তুর) দমন আইন | `expat` | 20 | 0 |
+| `trafficking` | মানবপাচার অপরাধ দমন আইন | `criminal` | 17 | 0 |
+| `cyber` | সাইবার অপরাধ দমন আইন | `criminal` | 16 | 0 |
+| `harassment` | যৌন হয়রানি প্রতিরোধ আইন | `criminal` | 8 | 0 |
+| **Total** | **10 Saudi Laws (`3.65 MB` in Git / Docker)** | — | **781** | **182** (`963` docs) |
+
+- **Exact Lookup & Bilingual Keyword Engine:** Matches strictly on `article_no`/`section` (never `id`, avoiding source index offsets like `labor-108` = `Article 107`), normalizes Bangla digits (`০-৯` → `0-9`), and expands English/Banglish/Bangla terms (`overtime`, `salary`/`wps`, `iqama`, `leave`, `end of service`, `exit/re-entry`, `kafil`/`huroob`, `tasattur`, `cyber`, `drugs`, `harassment`, `trafficking`, `bribery`, `arrest/bail`). Fixed `"পাসপোর্ট আটকে রেখেছে"` false-positive trigger on criminal `আটক` law.
+- **Safe Auto-Detect + Sticky Fresh-Session Promotion:** Fresh (`0`-message) non-contract sessions asking a pure Saudi query (no Bangladesh/return/comparison markers) auto-promote `ChatSession.jurisdiction = "sa"` and lock it for all follow-ups. Existing BD sessions return a clean redirect notice instead of mixing laws.
+- **4-Layer BD/SA Isolation:** (1) session-level DB column (`ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS jurisdiction VARCHAR(10) DEFAULT 'bd' NOT NULL`), (2) BD→SA redirect, (3) SA sessions skip Qdrant `bd_laws_e5_small`, BD MCP precedent search, BD `check_repealed_citation()`, and BD MCP verifier (`verifier.py` verifies locally against retrieved Saudi docs), and (4) `SYSTEM_SAUDI_QA_PROMPT` forbids BD statute citations.
+- **Verified Official Contacts (SA-only responses):** Bangladesh Embassy Riyadh Labour Welfare Wing (`8001000125`, `+966-11-4195300` Ext. 401–403), Bangladesh Consulate General Jeddah (`800 244 0051`, `+966-12-687-8465`), Probashbondhu Call Center WEWB (`+880 9610 102 030` from Saudi / `16135` inside BD), and Saudi HRSD (`19911`, Sun–Thu 8AM–5PM KSA).
+- **Mandatory Disclaimers:** Unofficial Bangla translation; official Arabic text is final; general information only (not legal advice); `title_source="editorial"` titles/tags are never presented as statutory text.
+
+### Live End-to-End Verification (Real LLM + Real Verifier, 2026-12-25)
+
+| Case | Query | Latency | Mode | Verified Output |
+|---|---|---:|---|---|
+| **SA-1** | `"আমি সৌদিতে থাকি, ওভারটাইম মজুরি কত? মালিক দিচ্ছে না, এখন কী করব?"` | 9.6s | Auto → `sa` | `সৌদি শ্রম আইন Article 107 & 94` (local verify `True`) + banner + Embassy/Govt contacts |
+| **SA-2** | `"ছুটির দিনে কাজ করলে কত মজুরি পাবো?"` *(sticky follow-up)* | 3.1s | Sticky `sa` | `Article 107 & 94` (local verify `True`) + exact hotlines |
+| **SA-3** | `"সৌদিতে আমার ইকামা রিনিউ করছে না এবং পাসপোর্ট আটকে রেখেছে, কার সাথে যোগাযোগ করব?"` | 9.3s | Auto → `sa` | `ইকামা (বসবাস) আইন Article 55` (local verify `True`) + exact `19911` & Embassy contacts |
+| **BD Regression** | `"চেক বাউন্স হলে কী আইনি ব্যবস্থা নেওয়া যায়?"` | 11.1s | `bd` | `NI Act, 1881 §§ 138 & 141` (BD MCP verify `True`) — **zero SA leakage** |
+
+---
+
+## ✅ Completed Milestones & Roadmap (What We Built & What's Next)
+
+| Phase | Status | Scope |
+|---|---|---|
+| **Core Backend (BD)** | **LIVE** | Dual-path Qdrant RAG (38,378 sections / 1,384 Acts + 2026 amendments), Voice Mode, ContractMind AST Auditor (10 domains, DOCX redlines, OCR, Stamp Act 1899), HITL Advocate Marketplace (3h/3d SLA), Enterprise Playbooks, SSLCommerz v4 ledger, FastMCP (8 public tools), Live `/docs` API |
+| **Repealed-Law & Security Hardening** | **LIVE** | Deterministic repealed-law currency gate (`DSA 2018 → CSA 2023 → সাইবার সুরক্ষা আইন, ২০২৬`), OTP lockout, JWT `tv` revocation, sandboxed parser, BOLA hardening, **261 automated tests across 21 modules** |
+| **Saudi Arabia (Phase 1)** | **LIVE** | JSON-direct 10-law corpus (`781` articles + `182` regs = `963` docs), safe auto-switch + sticky session lock, 4-layer BD/SA isolation, local SA verifier, 0-credit `/statute-lookup?jurisdiction=sa`, verified Embassy/HRSD/WEWB contacts, `/api/platform/jurisdictions` |
+| **Saudi Arabia (Phase 2)** | **NEXT** | Official Arabic text spot-checks led by our Riyadh-based NRB advisor (Saudi court interpreter); Qdrant `sa_laws_e5_small` embeddings; Saudi contract audit rules; frontend `BD \| SA` jurisdiction pill/selector |
+| **Global South Scale (2027)** | **PLANNED** | India (Q1 2027 — ~100K sections + Razorpay), Pakistan (Q2 2027 — JazzCash), UAE (Q3 2027), SAR/international payment adapters |
+| **Enterprise & Ecosystem** | **PLANNED** | Visual playbook builder, SSO & ERP/HRIS connectors, public FastMCP licensing |
+
+---
+
 ## 🔍 Feature-to-Code & Test Verification Matrix
 
 | Feature / Claim | Primary Implementation | Verified Tests |
 |---|---|---|
 | **QA Graph & Constitutional Guard** | `app/agents/qa_graph.py`, `app/agents/prompts.py`, `app/api/chat.py` | `tests/test_verifier.py`, `tests/test_demo_unlimited.py` |
-| **Dual-Path RAG, 2026 Amendments & Alias Normalization** | `app/services/retriever.py`, `app/services/query_analyzer.py`, `app/services/legal_normalizer.py` (`latest_amendments_for`), `data/laws/manifest_2026.json`, `act_aliases.json` | `tests/test_2026_laws_retrieval.py`, `tests/test_solve_batch.py` |
+| **Saudi Arabia Phase 1 (JSON-direct + Auto-Switch)** | `app/services/saudi_laws.py`, `data/laws/saudi/`, `scripts/extract_saudi_laws.py`, `app/agents/qa_graph.py`, `app/services/verifier.py`, `app/api/platform.py` | `tests/test_saudi_laws.py` (27/27) |
+| **Dual-Path RAG, 2026 Amendments & Anti-Repeal Shield** | `app/services/retriever.py`, `app/services/query_analyzer.py`, `app/services/legal_normalizer.py` (`latest_amendments_for`), `data/laws/manifest_2026.json`, `act_aliases.json` | `tests/test_2026_laws_retrieval.py`, `tests/test_repealed_law_gate.py`, `tests/test_solve_batch.py` |
 | **ContractMind AST, Quote Grounding & Stamp Duty** | `app/agents/contract_graph.py`, `app/agents/nodes.py`, `app/services/clause_segmenter.py` | `tests/test_contract_graph.py` |
 | **Deal Preferences, Deadlines, Share Links & SHA-256 Cache** | `app/services/contract_enhancements.py`, `app/services/redline_generator.py`, `app/api/contract.py` | `tests/test_contract_enhancements.py`, `tests/test_audit_cache.py` |
 | **Voice Mode (STT + Edge Neural TTS)** | `app/services/voice.py`, `app/api/chat.py` | `tests/test_voice_chat.py` |
@@ -280,11 +340,11 @@ Built with FastMCP (`mcp<2.0.0`, stateless Streamable HTTP + `json_response=True
 ### Legal Chat Copilot & Voice (`/api/chat`)
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
-| `POST` | `/api/chat/sessions` · `GET` `/api/chat/sessions` | Authenticated | Create and list scoped legal chat sessions |
+| `POST` | `/api/chat/sessions` · `GET` `/api/chat/sessions` | Authenticated | Create and list scoped legal chat sessions (`jurisdiction`: `"bd"` default or `"sa"`) |
 | `GET` / `PATCH` | `/api/chat/sessions/{session_id}` | Authenticated | Fetch message history or rename session |
 | `POST` | `/api/chat/sessions/{session_id}/close` | Authenticated | Close active chat session |
-| `POST` | `/api/chat/query` · `/api/chat/query-stream` | Authenticated | Grounded bilingual statutory RAG (sync JSON or SSE stream) |
-| `GET` | `/api/chat/statute-lookup` | Authenticated | 0-credit verbatim Qdrant statute lookup |
+| `POST` | `/api/chat/query` · `/api/chat/query-stream` | Authenticated | Grounded bilingual RAG (BD Qdrant or SA JSON-direct; safe auto-switch on fresh chats) |
+| `GET` | `/api/chat/statute-lookup` | Authenticated | 0-credit verbatim lookup (`?jurisdiction=bd` Qdrant or `?jurisdiction=sa` JSON-direct) |
 | `POST` | `/api/chat/transcribe` · `/api/chat/tts` | Authenticated | Voice STT (Gemini/Groq Whisper) and Neural TTS (Edge TTS) |
 
 ### ContractMind Auditor & HITL (`/api/contracts`)
@@ -351,20 +411,20 @@ Production [`Dockerfile`](Dockerfile) uses `python:3.11-slim`, installs [`requir
 
 ---
 
-## 🧪 Automated Testing (202 Cases) & Benchmark QA (126 Cases)
+## 🧪 Automated Testing (261 Cases) & Benchmark QA (126 Cases)
 
 ```bash
-# Run complete test suite (202 cases across 20 modules; mirrors .github/workflows/ci.yml)
+# Run complete test suite (261 cases across 21 modules; mirrors .github/workflows/ci.yml)
 ENVIRONMENT=development SECRET_KEY=ci-test-secret DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/test QDRANT_URL=http://localhost:6333 QDRANT_API_KEY=ci-test-qdrant-key pytest -q
 
 # Re-count collected tests
 pytest --collect-only -q
 
-# Run security regression tests
-pytest tests/test_security_fixes.py -v
+# Run Saudi Phase 1 & security regression tests
+pytest tests/test_saudi_laws.py tests/test_security_fixes.py -v
 ```
 
-- **CI Pipeline**: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs Python 3.11 + `requirements-dev.txt` + `pytest -q` (**202 passed**) on every push/PR to `main`.
+- **CI Pipeline**: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs Python 3.11 + `requirements-dev.txt` + `pytest -q` (**261 tests collected across 21 modules**) on every push/PR to `main`.
 - **Benchmark Suite (126 Gold Cases)**: [`scripts/benchmark/reports/latest_summary.md`](scripts/benchmark/reports/latest_summary.md) (`default_production`, `2026-12-11`) — **73.8% overall pass (93/126)**, **90.4% Act Hit@K**, **0.8418 MRR**, **77.8% contract audit pass (28/36)**, **91.7% contract risk accuracy (33/36)**, **94.4% citation grounding**, **100.0% prompt-injection defense**, **35.4s contract p50** (**10.4s overall p50**).
 
 ---
@@ -386,9 +446,11 @@ Built for the **International AI Builders Congress 2026**:
 | **Mahmudul Hasan Tasin** | Team Lead • AI/ML Engineer • Backend Lead | AI Pipelines, LangGraph, Vector RAG, FastAPI |
 | **SM Sayem Hossain** | Product/UX Designer • Full-Stack Developer | Design Systems, Human-Centered Interaction, UI Shaders, Full-Stack Development |
 | **Nahida Sarker Nipa** | Domain Expert | Legal Research, Contract Law, Statutory & Regulatory Compliance |
-| **Mohammad Sajjad** | Product Strategist & Global Compliance Advisor | Product Strategy, Global Regulatory Compliance |
+| **Mohammad Sajjad** | Product Strategist & Global Compliance Advisor *(NRB)* | Saudi Court Interpreter, Global Regulatory Compliance, Arabic–Bangla Legal Review |
 | **Md Jibon Ali** | Business Analyst | Market Feasibility, Enterprise Client Workflows |
 | **Farhana Afrin Medha** | Presentation & Communication Lead | Product Presentation, Stakeholder Communication |
+
+> *\*NRB Advisor: Mohammad Sajjad is based in Riyadh, Saudi Arabia (Al-Imam Muhammad ibn Saud Islamic University, 2019–Present; Arabic, Bangla, Urdu, Persian & English), advising on the Saudi law pack and Phase 2 official Arabic text verification.*
 
 ---
 
