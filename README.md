@@ -434,6 +434,7 @@ pytest tests/test_saudi_laws.py tests/test_security_fixes.py -v
 - [`AGENTS.md`](AGENTS.md): Repository agent engineering rules and source-of-truth hierarchy.
 - [`.context-engine/`](.context-engine/PROJECT_CONTEXT.md): Architecture notes, module map, dependency graph, and file index.
 - [`.agents/`](.agents/mcp_config.json): Serena MCP + local legal MCP configs and reusable `.agents/skills/incremental-context/` workflow skill.
+- **AIBC 2026 FDE & Commercial Evidence Annex:** See [`FDE_AND_COMMERCIAL_EVIDENCE.md`](https://github.com/mahmudulhasantasin/Outliers/blob/main/FDE_AND_COMMERCIAL_EVIDENCE.md) for Challenge 10.1 coverage (incl. honest contract-versioning disclosure), 3-bucket AI separation, `R2` pre-revenue unit economics (derived from [`app/core/pricing.py`](app/core/pricing.py)), illustrative USD $100M target math, and claim-to-evidence index.
 
 ---
 
