@@ -56,7 +56,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
     "product_demo": {
         "headline": "Live, judgeable, and real",
         "points": [
-            "Contract audit: upload a real PDF → severity-ranked findings with clause citations in ~30 seconds.",
+            "Contract audit: upload a real PDF → severity-ranked findings with clause citations (typically under 3 min; 35.4s p50 on benchmark).",
             "Grounded chat: ask in Banglish ('সামান্য চুক্তি ভাঙলে কী হবে?') → answer cites the exact statute.",
             "Every AI claim is verifiable: citation precision and retrieval metrics are published on the live metrics page, not slideware.",
             "Open the app: the deployment is live on Render; /api/health pings the database and vector store in real time.",
@@ -93,7 +93,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
         "headline": "Global tools don't read Bengali; local lawyers don't scale",
         "points": [
             " Harvey / general LLMs: strong English, weak Bengali grounding, hallucinate statutes — we retrieve then generate, with deterministic guards.",
-            "Traditional firms: 7 days + ৳50,000 per review vs our < 1 min + ৳28.",
+            "Traditional firms: 7 days + ৳50,000 per review vs our < 3 min + ৳28.",
             "Local legal aggregators: directories, not AI — no audit engine, no payments, no benchmarks.",
         ],
     },
@@ -130,7 +130,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
 
 DEFAULT_TECH_DOCS: Dict[str, Any] = {
     "product_overview": {
-        "what_it_does": "Backend API for an AI-native Bangladesh legal platform: grounded bilingual legal chat (incl. 2026 amendments & Voice Mode), sub-minute contract audits (35.4s p50) with DOCX redlines & OCR, HITL advocate marketplace, enterprise playbooks, SSLCommerz v4 payments, and a FastMCP legal server.",
+        "what_it_does": "Backend API for an AI-native Bangladesh legal platform: grounded bilingual legal chat (incl. 2026 amendments & Voice Mode), fast contract audits (typically under 3 min; 35.4s p50 on benchmark) with DOCX redlines & OCR, HITL advocate marketplace, enterprise playbooks, SSLCommerz v4 payments, and a FastMCP legal server.",
         "target_users": ["General users (Bengali/English/Banglish)", "Lawyers (research mode + marketplace)", "Enterprises (playbooks, quotas, shared audits)", "AI agent developers (MCP server)"],
         "core_use_cases": ["Ask a legal question with statute citations", "Audit a contract PDF for risky/missing clauses", "Get a lawyer to countersign an AI audit", "Buy credits and manage enterprise teams"],
     },
