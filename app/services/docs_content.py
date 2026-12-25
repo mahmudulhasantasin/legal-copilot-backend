@@ -42,6 +42,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
             "ContractMind Audit: upload PDF, DOCX, or scanned image agreements (Chrome Lens hybrid OCR) for clause-by-clause risk scoring (35.4s p50 on benchmark), quote-grounded redlines, Stamp Act 1899 advisory, and DOCX export.",
             "Human-in-the-Loop marketplace: Bar-Council-verified advocates review and countersign AI audits under a 3-hour offer rotation and 3-day SLA refund guarantee.",
             "Enterprise ComplianceOS: corporate policy playbooks enforced as a second audit pass, pooled credit wallets, member quotas, and approved-member shared vaults.",
+            "Saudi Arabia Phase 1 Diaspora Pack (JSON-direct): 10 laws (781 articles + 182 regulations = 963 docs) with safe fresh-session auto-switch, 4-layer BD/SA isolation, and verified Bangladesh Embassy / HRSD / WEWB support hotlines.",
         ],
     },
     "why_now": {
@@ -84,7 +85,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
             "Contract Audit benchmark: 77.8% pass rate (28/36), 91.7% overall risk accuracy (33/36), 100% domain accuracy and 100% playbook detection on the 126-case suite.",
             "RAG benchmark (126-case suite, 2026-12-11): Act Hit@K 90.4%, MRR 0.8418, citation grounding 94.4%; Bengali alias resolution included in gold set.",
             "Prompt-injection defense: 100% on the 126-case benchmark \u2014 out-of-scope and fabricated-section attacks deterministically blocked/abstained.",
-            "Full backend test suite: 202 unit and integration tests passing, including security regression tests.",
+            "Full backend test suite: 261 unit and integration tests collected across 21 modules, including Saudi Phase 1 isolation, repealed-law gate, and security regression tests.",
             "38,378 Bangladesh statutes ingested; payments engine (SSLCommerz + ledger) fully built and deployed.",
         ],
     },
@@ -116,7 +117,7 @@ DEFAULT_PITCH_DECK: Dict[str, Any] = {
     "vision": {
         "headline": "The default legal layer for the Global South",
         "points": [
-            "Jurisdiction-agnostic core: Bangladesh is the beachhead; India (Q1 2027), Pakistan (Q2 2027), UAE (Q3 2027) need only data ingestion — zero code change.",
+            "Jurisdiction-agnostic core: Bangladesh (Qdrant RAG) is the beachhead and Saudi Arabia Phase 1 (JSON-direct, 963 docs) is already live; Saudi Phase 2 (Qdrant + Arabic advisor spot-check), India (Q1 2027), Pakistan (Q2 2027), and UAE (Q3 2027) follow the same modular path.",
             "Every statute, every language, every contract type — one AI layer humans trust enough to countersign.",
         ],
     },
@@ -145,7 +146,9 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
         {"name": "Enterprise Workspaces, Playbooks & Vault", "status": "LIVE", "note": "Playbook 2nd-pass audit enforcement, pooled wallets, member quotas & approved-member vault"},
         {"name": "Deterministic Hallucination & Injection Guards", "status": "LIVE", "note": "Foreign-jurisdiction guard, non-existent-section guard & output leak scrubbing (100% injection defense)"},
         {"name": "Hybrid PDF OCR & Subprocess Sandbox", "status": "LIVE", "note": "pypdfium2 + Pillow + Chrome Lens OCR inside stripped-env subprocess (16/17 OCR cases = 94.1%)"},
-        {"name": "India / Pakistan / UAE jurisdictions", "status": "PLANNED", "note": "Q1-Q3 2027 — data ingestion on jurisdiction-agnostic RAG core"},
+        {"name": "Saudi Arabia Phase 1 Diaspora Pack (JSON-direct)", "status": "LIVE", "note": "10 laws (781 articles + 182 regs = 963 docs), safe fresh-session auto-switch, 4-layer BD/SA isolation, local verifier, ?jurisdiction=sa popup & verified Embassy/HRSD/WEWB hotlines"},
+        {"name": "Deterministic Repealed-Law Currency Gate", "status": "LIVE", "note": "Blocks repealed/superseded statutes (DSA 2018 -> CSA 2023 -> সাইবার সুরক্ষা আইন, ২০২৬) across verifier, contract audit & MCP"},
+        {"name": "India / Pakistan / UAE & Saudi Phase 2", "status": "PLANNED", "note": "Saudi Qdrant sa_laws_e5_small + Arabic spot-check by Riyadh NRB advisor; India/PK/UAE Q1-Q3 2027"},
     ],
     "architecture_mermaid": """flowchart LR
     UI[Web Client] -->|HTTPS JWT| API[FastAPI Backend]
@@ -195,7 +198,7 @@ DEFAULT_TECH_DOCS: Dict[str, Any] = {
     "data_layer": {
         "sources": ["38,378 Bangladesh statute sections / 1,384 acts (3,791 bilingual aliases) in the vector & act store — base corpus from HuggingFace dataset Ashik2380/bdlaws (43,071 section rows / 1,469 acts, itself scraped from official bdlaws.minlaw.gov.bd), supplemented by team scraping of bdlaws for missing/new acts (scripts/scrape_bdlaws_act.py, scripts/update_laws_batch.py)", "Gold benchmark sets (contract, RAG, hallucination, OCR) maintained as executable tests", "No user data is scraped — uploads are user-initiated only"],
         "storage": "Supabase PostgreSQL (users, chats, memos, ledger, metric_events, docs_config) + Qdrant Cloud for vectors",
-        "privacy": "OTP codes masked in emails, JWT token_version revocation, PII redacted in the browser and re-scrubbed server-side before LLM calls (original files owner-only in Supabase Storage), traversal-proof temp file handling for uploads",
+        "privacy": "OTP codes masked in emails, JWT token_version revocation, PII redacted in the browser on chat & .txt uploads and scrubbed server-side (sanitize_pii_reversible) before LLM calls on binary PDF/DOCX/images (original files owner-only in Supabase Storage), traversal-proof temp file handling for uploads",
     },
     "ai_layer": {
         "models": "Google Gemini 3-tier → OpenRouter (Muse Spark) → Groq Qwen 3.8 27B → Z.AI GLM-4.5 (last resort); local Ollama models evaluated dev-time only in quick benchmark (Dec 2026: deepseek-r1:8b, gemma2:9b, llama3.1:8b, qwen2.5:7b; 17 executed cases each — reports in scripts/benchmark/reports/, profiles in scripts/benchmark/models.json). Production serves cloud APIs exclusively; no local runtime ships.",
@@ -238,6 +241,12 @@ DEFAULT_ROADMAP: Dict[str, Any] = {
 }
 
 DEFAULT_CHANGELOG: List[Dict[str, Any]] = [
+    {"date": "2026-12-25", "version": "v1.5.0", "changes": [
+        "Launched Saudi Arabia Phase 1 Diaspora Pack (JSON-direct: 10 laws, 781 articles + 182 regulations = 963 docs) with safe fresh-session auto-switch & 4-layer BD/SA isolation",
+        "Added verified Bangladesh Embassy Riyadh, Jeddah Consulate, Probashbondhu (WEWB), and Saudi HRSD (19911) contacts to SA responses + fixed 'আটকে' retrieval edge case",
+        "Wired deterministic repealed-law currency gate across verifier, contract audit, and MCP; live end-to-end verified on real LLM (SA-1 Art 107/94, SA-2 sticky follow-up, SA-3 Iqama Art 55, BD regression NI Act 138/141)",
+        "Backend suite expanded to 261 tests collected across 21 modules (incl. 27/27 test_saudi_laws.py)",
+    ]},
     {"date": "2026-12-16", "version": "v1.4.0", "changes": [
         "Hardened docs admin RBAC ([UserRole.ADMIN]), enterprise member approval BOLA, MCP comma-join SQL allowlist, SSLCommerz IPN store_passwd guard, Google OAuth merge, and Markdown link sanitization",
         "202/202 backend pytest cases passing in CI; added Pillow to production requirements for Docker PDF OCR",
