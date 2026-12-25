@@ -181,7 +181,7 @@ _CONCEPT_EXPANSIONS: List[Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...
         ("bribery",),
     ),
     (
-        ("arrest", "detention", "bail", "police", "investigation", "witness", "lawyer", "গ্রেপ্তার", "আটক", "জামিন", "পুলিশ", "তদন্ত", "সাক্ষী", "আইনজীবী"),
+        ("arrest", "detention", "bail", "police", "investigation", "witness", "lawyer", "গ্রেপ্তার", "আটক করেছে", "আটক করা", "জামিন", "পুলিশ", "তদন্ত", "সাক্ষী", "আইনজীবী"),
         ("গ্রেপ্তার", "আটক", "জামিন", "তদন্ত", "আদালত", "আইনজীবী", "অধিকার"),
         ("ijraat", "basic"),
     ),

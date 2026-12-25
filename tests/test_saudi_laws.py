@@ -57,6 +57,15 @@ def test_saudi_search_english_overtime_and_iqama_renewal():
     assert iq_hits, "Expected hits for iqama renewal query"
     assert any(h["metadata"]["law_key"] == "iqama" for h in iq_hits)
 
+    # Ensure 'পাসপোর্ট আটকে রেখেছে' (withholding passport) does NOT trigger criminal arrest ('আটক') law
+    passport_hits = saudi_laws.search_saudi_laws(
+        "সৌদিতে আমার ইকামা রিনিউ করছে না এবং পাসপোর্ট আটকে রেখেছে, কার সাথে যোগাযোগ করব?",
+        top_k=5,
+    )
+    assert passport_hits, "Expected hits for iqama+passport query"
+    assert passport_hits[0]["metadata"]["law_key"] == "iqama"
+    assert all(h["metadata"]["law_key"] != "ijraat" for h in passport_hits[:3])
+
 
 def test_saudi_exact_article_lookup_uses_article_no_not_id_and_handles_bn_digits():
     res = saudi_laws.lookup_saudi_article("সৌদি শ্রম আইন", "১০৭")
