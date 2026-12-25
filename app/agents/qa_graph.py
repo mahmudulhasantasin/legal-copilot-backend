@@ -12,11 +12,12 @@ from mcp.client.streamable_http import streamablehttp_client
 
 from app.config import settings
 from app.core.security import detect_language, should_reply_in_bengali
-from app.agents.prompts import SYSTEM_QA_PROMPT
+from app.agents.prompts import SYSTEM_QA_PROMPT, SYSTEM_SAUDI_QA_PROMPT
 from app.agents.state import QAState
 from app.services.llm_provider import get_llm
 from app.services.legal_normalizer import detect_acts_in_query, normalize_section
 from app.services.retriever import hybrid_retriever
+from app.services.saudi_laws import search_saudi_laws
 # ✅ NEW: Import query analyzer for MCP search optimization
 from app.services.query_analyzer import analyze_query_dynamically
 
@@ -25,6 +26,19 @@ logger = logging.getLogger(__name__)
 NO_CONTEXT_ANSWER = (
     "দুঃখিত, আপনার প্রশ্নের সাথে সরাসরি সম্পর্কিত কোনো আইনের ধারা এই মুহূর্তে আমাদের ডাটাবেসে খুঁজে পাওয়া যায়নি। "
     "অনুগ্রহ করে আপনার পরিস্থিতি বা ঘটনাটি আরও সুনির্দিষ্টভাবে লিখুন।"
+)
+
+NO_CONTEXT_ANSWER_SA_BN = (
+    "দুঃখিত, আপনার প্রশ্নের সাথে সরাসরি সম্পর্কিত কোনো সৌদি আইনের অনুচ্ছেদ এই মুহূর্তে আমাদের সৌদি আইন প্যাকে "
+    "(Phase 1, ৭৮১টি অনুচ্ছেদ) খুঁজে পাওয়া যায়নি। অনুগ্রহ করে আরও নির্দিষ্টভাবে লিখুন "
+    "(যেমন: ওভারটাইম, ইকামা, বেতন, ছুটি, চাকরি সমাপ্তি, তাসাত্তুর বা নির্দিষ্ট অনুচ্ছেদ নম্বর)। "
+    "বাস্তব কোনো আইনি সমস্যার জন্য রিয়াদের বাংলাদেশ দূতাবাস / জেদ্দার কনস্যুলেট জেনারেল অথবা লাইসেন্সপ্রাপ্ত সৌদি আইনজীবীর সাথে যোগাযোগ করুন।"
+)
+
+NO_CONTEXT_ANSWER_SA_EN = (
+    "Sorry, no directly matching Saudi article was found in our Phase 1 Saudi law pack (781 articles). "
+    "Please rephrase with more specific terms (e.g., overtime, iqama, salary, leave, end of service, tasattur, or an article number). "
+    "For real cases, please contact the Bangladesh Embassy in Riyadh / Consulate General in Jeddah or a licensed Saudi lawyer."
 )
 
 # Dynamic query router prompt with few-shot classification guidelines
@@ -134,6 +148,89 @@ _FOREIGN_RESPONSE_EN = (
 )
 
 
+_SAUDI_QUERY_RE = re.compile(
+    r"("
+    r"\bsaudi(?:\s+arabia)?\b|\bksa\b|সৌদি(?:\s*আরব[েের]?)?|সৌদিতে"
+    r"|\biqama\b|ইকামা|ekama|akama"
+    r"|\btasattur\b|তাসাত্তুর"
+    r"|\bhuroob\b|হুরুব|\bkhuruj\b|খুরুজ"
+    r"|\bkafil\b|\bkafeel\b|\bkafala\b|কফালা"
+    r"|নিযামুল\s*আমাল|\bniyamul\s*amal\b|\bnizam\s+al[\s\-]?amal\b"
+    r"|exit[\s/\-]?re[\s\-]?entry|final\s+exit|ফাইনাল\s+এক্সিট"
+    r"|সৌদি\s*(?:শ্রম|আইন|ভিসা|পুলিশ|আদালত|কফিল|কোম্পানি)"
+    r")",
+    re.IGNORECASE,
+)
+
+_SA_REDIRECT_FROM_BD_BN = (
+    "আপনার প্রশ্নটি **সৌদি আরবের আইন** সংক্রান্ত। এই চ্যাট সেশনে আগে থেকেই **বাংলাদেশ আইন (BD)** আলোচনা চলছে — "
+    "তাই দুই দেশের আইন না মিশিয়ে এখানে উত্তর দেওয়া হচ্ছে না।\n\n"
+    "সৌদি শ্রম আইন, ইকামা ও অন্যান্য সৌদি আইন জানতে অনুগ্রহ করে একটি **নতুন চ্যাট** শুরু করে প্রশ্নটি লিখুন "
+    "(নতুন খালি চ্যাটে সৌদি উল্লেখ করলেই স্বয়ংক্রিয়ভাবে সৌদি আরব প্যাক চালু হবে)।"
+)
+_SA_REDIRECT_FROM_BD_EN = (
+    "Your question relates to **Saudi Arabian law**, while this chat session already has **Bangladesh law (BD)** context. "
+    "To avoid mixing jurisdictions, no Bangladesh statute is cited here.\n\n"
+    "Please open a **new chat** and ask your Saudi law question there "
+    "(a fresh chat automatically switches to the Saudi Arabia pack when you mention Saudi/iqama/etc.)."
+)
+
+# Queries that mention Saudi only in comparison or past/BD-return context must NOT
+# auto-promote a fresh session to Saudi Arabia.
+_BD_CONTEXT_RE = re.compile(
+    r"("
+    r"\bbangladesh\b|বাংলাদেশ|\bbd\s*law\b|\bbdlaws\b"
+    r"|ঢাকা|\bdhaka\b|থানা|হাইকোর্ট|জজ\s*কোর্ট"
+    r")",
+    re.IGNORECASE,
+)
+
+_COMPARE_RE = re.compile(
+    r"(\bcompare\b|\bcomparison\b|\bdifference\b|\bversus\b|\bvs\.?\b|পার্থক্য|তুলনা|বনাম)",
+    re.IGNORECASE,
+)
+
+_SAUDI_RETURN_RE = re.compile(
+    r"(সৌদি\s*ফেরত|আগে\s*সৌদি|returned\s+from\s+(?:saudi|ksa)|came\s+back\s+from\s+(?:saudi|ksa)|used\s+to\s+work\s+in\s+(?:saudi|ksa))",
+    re.IGNORECASE,
+)
+
+
+def _is_saudi_query(query: str) -> bool:
+    """Deterministic Saudi Arabia law/expat query detection."""
+    return bool(_SAUDI_QUERY_RE.search(query or ""))
+
+
+def _is_bd_return_or_bd_query(query: str) -> bool:
+    """True when query references Bangladesh context or returning home from Saudi."""
+    q = query or ""
+    return bool(_BD_CONTEXT_RE.search(q) or _SAUDI_RETURN_RE.search(q))
+
+
+def _is_comparison_query(query: str) -> bool:
+    return bool(_COMPARE_RE.search(query or ""))
+
+
+def should_auto_switch_to_saudi(query: str) -> bool:
+    """
+    Safe auto-promotion predicate for a fresh (0-message) non-contract chat session.
+    True ONLY when the query clearly targets Saudi Arabia and has NO foreign-law
+    (India/UK/US), comparison, or Bangladesh/return-from-Saudi signals.
+    """
+    q = query or ""
+    if not _is_saudi_query(q):
+        return False
+    if _is_foreign_jurisdiction(q):
+        return False
+    if _is_bd_return_or_bd_query(q) or _is_comparison_query(q):
+        return False
+    return True
+
+
+def _saudi_redirect_response(query: str) -> str:
+    return _SA_REDIRECT_FROM_BD_BN if should_reply_in_bengali(detect_language(query)) else _SA_REDIRECT_FROM_BD_EN
+
+
 def _is_foreign_jurisdiction(query: str) -> bool:
     """Deterministic foreign-jurisdiction detection (LLM-independent)."""
     return bool(_FOREIGN_JURISDICTION_RE.search(query or ""))
@@ -144,13 +241,28 @@ def _foreign_jurisdiction_response(query: str) -> str:
     return _FOREIGN_RESPONSE_BN if should_reply_in_bengali(detect_language(query)) else _FOREIGN_RESPONSE_EN
 
 
-def _fallback_route(query, contract_context):
+def _fallback_route(query, contract_context, jurisdiction: str = "bd"):
     """Fallback if LLM API fails completely"""
     q = (query or "").strip().lower()
+    jur = (jurisdiction or "bd").strip().lower()
     # ✅ SEC/BENCH FIX: foreign jurisdiction ALWAYS routes to INSUFFICIENT_EVIDENCE —
-    # even in fallback mode we must never attempt a Bangladesh-law answer for foreign law.
+    # even in fallback mode we must never attempt a wrong-jurisdiction answer.
     if _is_foreign_jurisdiction(q):
         return "INSUFFICIENT_EVIDENCE", False, _foreign_jurisdiction_response(query)
+    if jur == "bd" and _is_saudi_query(q) and not _is_bd_return_or_bd_query(q):
+        return "INSUFFICIENT_EVIDENCE", False, _saudi_redirect_response(query)
+    if jur == "sa":
+        greetings = (
+            "hi", "hello", "hey", "ki obosta", "ki obostha", "kemon achen", "kemon acho", "ki khobor",
+            "হাই", "হ্যালো", "কেমন আছেন", "কি খবর", "কি অবস্থা", "সালাম", "assalamu alaikum"
+        )
+        clean_q = re.sub(r"[^\w\s]", "", q).strip()
+        if clean_q in greetings or any(clean_q.startswith(g + " ") for g in greetings):
+            return "OUT_OF_SCOPE", False, (
+                "হ্যালো! আমি অ্যাডভোটেক কপিলট (সৌদি আরব প্যাক)। সৌদি শ্রম আইন, ওভারটাইম, বেতন, ছুটি, "
+                "ইকামা, তাসাত্তুর বা অন্যান্য সৌদি আইন সম্পর্কে আপনার প্রশ্ন লিখুন।"
+            )
+        return "ANSWERABLE", False, ""
     if contract_context:
         return "ANSWERABLE", False, ""
     
@@ -233,6 +345,7 @@ async def classify_query_node(state: QAState) -> dict:
     query = (state.get("query") or "").strip()
     contract_context = state.get("contract_context", "") or ""
     history = state.get("messages", []) or []
+    jurisdiction = (state.get("jurisdiction") or "bd").strip().lower()
     
     if not query:
         return {"final_answer": "অনুগ্রহ করে আপনার আইনি প্রশ্নটি লিখুন।", "retrieved_docs": [], "citation_verified": False}
@@ -244,6 +357,63 @@ async def classify_query_node(state: QAState) -> dict:
         return {
             "final_answer": _foreign_jurisdiction_response(query),
             "query_type": "INSUFFICIENT_EVIDENCE",
+            "retrieved_docs": [],
+            "citation_verified": False,
+        }
+
+    # BD session + Saudi query → redirect cleanly to a new chat (never mix BD & SA law).
+    # Exception: queries about returning home from Saudi to Bangladesh stay on BD law.
+    if jurisdiction == "bd" and _is_saudi_query(query) and not _is_bd_return_or_bd_query(query):
+        logger.info("[classify_query_node] Saudi query inside BD session — returning redirect notice.")
+        return {
+            "final_answer": _saudi_redirect_response(query),
+            "query_type": "INSUFFICIENT_EVIDENCE",
+            "retrieved_docs": [],
+            "citation_verified": False,
+        }
+
+    # Saudi session: route directly to Saudi JSON store (skip BD router / BD MCP case law)
+    if jurisdiction == "sa":
+        q_low = query.lower()
+        clean_q = re.sub(r"[^\w\s]", "", q_low).strip()
+        sa_greetings = (
+            "hi", "hello", "hey", "ki obosta", "ki obostha", "kemon achen", "kemon acho", "ki khobor",
+            "হাই", "হ্যালো", "কেমন আছেন", "কি খবর", "কি অবস্থা", "সালাম", "assalamu alaikum"
+        )
+        if clean_q in sa_greetings or any(clean_q.startswith(g + " ") for g in sa_greetings):
+            return {
+                "final_answer": (
+                    "হ্যালো! আমি অ্যাডভোটেক কপিলট (**সৌদি আরব প্যাক — Phase 1**)। "
+                    "সৌদি শ্রম আইন, ওভারটাইম, বেতন, ছুটি, চাকরি সমাপ্তি, ইকামা, তাসাত্তুর বা অন্যান্য সৌদি আইন সম্পর্কে আপনার প্রশ্ন লিখুন।"
+                    if should_reply_in_bengali(detect_language(query))
+                    else "Hello! I am Advotech Copilot (**Saudi Arabia Pack — Phase 1**). "
+                         "Ask me about Saudi Labour Law, overtime, salary, leave, end-of-service, iqama, tasattur, or other Saudi laws in this pack."
+                ),
+                "query_type": "OUT_OF_SCOPE",
+                "retrieved_docs": [],
+                "citation_verified": False,
+            }
+        sa_off_topic = (
+            "weather", "recipe", "football score", "cricket score", "debug my code",
+            "python", "javascript", "react", "fastapi", "machine learning",
+            "আবহাওয়া", "রেসিপি", "ক্রিকেটের স্কোর", "পাইথন কোড", "জাভাস্ক্রিপ্ট"
+        )
+        if any(term in q_low for term in sa_off_topic):
+            return {
+                "final_answer": (
+                    "আমি সৌদি আরবের আইন (শ্রম, ইকামা, তাসাত্তুর ইত্যাদি) সংক্রান্ত প্রশ্নে সহায়তা করি।"
+                    if should_reply_in_bengali(detect_language(query))
+                    else "I assist with Saudi Arabian law questions (labour, iqama, tasattur, etc.) in this session."
+                ),
+                "query_type": "OUT_OF_SCOPE",
+                "retrieved_docs": [],
+                "citation_verified": False,
+            }
+        logger.info("[classify_query_node] Saudi session query routed to SA JSON store.")
+        return {
+            "final_answer": None,
+            "query_type": "ANSWERABLE",
+            "needs_case_law": False,
             "retrieved_docs": [],
             "citation_verified": False,
         }
@@ -367,13 +537,65 @@ def _answer_needs_enrichment(answer_text: str, has_statutes: bool) -> bool:
 
 
 async def retrieve_node(state: QAState) -> dict:
-    """Retrieves statutory sections from Qdrant and live case law precedents via MCP."""
+    """Retrieves statutory sections from Qdrant (BD) or JSON-direct store (SA)."""
     query = state.get("query", "")
     history_messages = state.get("messages", [])
     needs_case_law = state.get("needs_case_law", False)
+    jurisdiction = (state.get("jurisdiction") or "bd").strip().lower()
     context_docs = []
 
-    # 1. Primary Statutory Retrieval (Qdrant)
+    # 1. Primary Statutory Retrieval (SA JSON-direct OR BD Qdrant Hybrid Retriever)
+    if jurisdiction == "sa":
+        try:
+            results = search_saudi_laws(query, top_k=7)
+            for r in results:
+                content_text = r.get("text") or r.get("content", "")
+                if content_text and content_text.strip():
+                    context_docs.append({
+                        "id": r.get("id", ""),
+                        "act": r.get("act", "Saudi Law"),
+                        "section": r.get("section", ""),
+                        "title": r.get("title", ""),
+                        "content": content_text.strip(),
+                        "source_type": "statute",
+                        "paths": ["sa_json_direct"],
+                        "metadata": r.get("metadata", {}),
+                    })
+            logger.info(f"[retrieve_node] [SA] {len(context_docs)} Saudi statute docs found.")
+        except Exception as e:
+            logger.exception(f"[retrieve_node] [SA] Saudi JSON search error: {e}")
+
+        # SA non-existent article guard (skip BD Qdrant & BD MCP completely)
+        sec_match = re.search(
+            r"(?:(?:section|ধারা|অনুচ্ছেদ|article|art\.?|dhara[ry]?|onucched)\s*([০-৯0-9]+[A-Za-z]?)|([০-৯0-9]+[A-Za-z]?)\s*(?:নং\s*|no\.?\s*)?(?:ধারা|অনুচ্ছেদ|dhara[ry]?|onucched))",
+            query or "",
+            re.IGNORECASE,
+        )
+        if sec_match and context_docs:
+            cited_raw = sec_match.group(1) or sec_match.group(2) or ""
+            cited_norm = normalize_section(cited_raw)
+            if cited_norm and not any(
+                normalize_section(str(d.get("section", ""))) == cited_norm
+                or normalize_section(str((d.get("metadata") or {}).get("article_no", ""))) == cited_norm
+                for d in context_docs
+            ):
+                context_docs.append({
+                    "id": "internal_nonexistent_sa_article_guard",
+                    "act": "Internal Verification Layer",
+                    "section": "",
+                    "title": "Cited Article Not Found In Saudi Law Pack",
+                    "content": (
+                        "ABSOLUTE RULE: The user explicitly cited Article "
+                        f"'{cited_raw}', but that article does NOT appear in the retrieved Saudi law pack below. "
+                        "Do NOT invent or summarize its content from memory. Explicitly state it was not found "
+                        "in our Phase 1 Saudi law pack and refer to official Arabic text / a licensed Saudi lawyer."
+                    ),
+                    "source_type": "statute",
+                    "paths": [],
+                    "metadata": {},
+                })
+        return {"retrieved_docs": context_docs}
+
     try:
         llm = get_llm()
         # Bound top_k=7 to optimize context budget while preserving related statutory provisions (e.g., § 425-427, 441, 447-448)
@@ -512,18 +734,21 @@ async def generate_answer_node(state: QAState) -> dict:
     raw_docs = state.get("retrieved_docs", []) or []
     history_messages = state.get("messages", [])
     contract_context = state.get("contract_context", "")
+    jurisdiction = (state.get("jurisdiction") or "bd").strip().lower()
+    is_sa = jurisdiction == "sa"
 
     statutory_blocks, precedent_blocks = [], []
 
     for d in raw_docs:
         if not isinstance(d, dict): continue
         text = d.get("text") or d.get("content", "")
-        act = d.get("act", "Bangladesh Statute")
+        act = d.get("act", "Saudi Law" if is_sa else "Bangladesh Statute")
         sec = d.get("section", "")
         title = d.get("title", "")
+        meta = d.get("metadata") or {}
 
         if d.get("source_type") == "precedent":
-            ref_url = d.get("reference_url", "") or d.get("metadata", {}).get("url", "")
+            ref_url = d.get("reference_url", "") or meta.get("url", "")
             # Truncate web search result snippet to 800 characters to bound context length
             truncated_text = text[:800] + "...[TRUNCATED]" if len(text) > 800 else text
             precedent_blocks.append(
@@ -534,8 +759,11 @@ async def generate_answer_node(state: QAState) -> dict:
         else:
             header_info = f"{act} | Section: {sec}".strip(" |")
             if title:
-                header_info += f" ({title})"
-            pub_date = (d.get("metadata") or {}).get("published_date", "")
+                if is_sa and meta.get("title_source") == "editorial":
+                    header_info += f" (editorial title — NOT law text: {title})"
+                else:
+                    header_info += f" ({title})"
+            pub_date = meta.get("published_date", "")
             if pub_date:
                 header_info += f" | Published: {pub_date}"
             
@@ -545,9 +773,16 @@ async def generate_answer_node(state: QAState) -> dict:
 
     # Fallback when no statutory, precedent, or contract context is available
     if not statutory_blocks and not precedent_blocks and not contract_context:
-        logger.warning(f"[generate_answer_node] no context for query: {query[:80]!r}")
+        logger.warning(f"[generate_answer_node] no context for query: {query[:80]!r} (jur={jurisdiction})")
+        empty_answer = NO_CONTEXT_ANSWER
+        if is_sa:
+            empty_answer = (
+                NO_CONTEXT_ANSWER_SA_BN
+                if should_reply_in_bengali(detect_language(query))
+                else NO_CONTEXT_ANSWER_SA_EN
+            )
         return {
-            "final_answer": NO_CONTEXT_ANSWER,
+            "final_answer": empty_answer,
             "retrieved_docs": raw_docs,
             "citation_verified": False,
             "structured_response": None
@@ -566,7 +801,15 @@ async def generate_answer_node(state: QAState) -> dict:
     user_role = (state.get("user_role") or "GENERAL").upper()
 
     # Dynamic persona and depth guidance based on user role
-    if user_role in ("LAWYER", "LAWYER_RESEARCH"):
+    if is_sa:
+        role_guidance = (
+            "JURISDICTION: Saudi Arabia (Phase 1 JSON-direct pack; unofficial Bangla translation).\n"
+            "- Explain clearly and practically for Bangladeshi expatriates / residents in Saudi Arabia.\n"
+            "- Do NOT cite Bangladesh laws (Labour Act 2006, Penal Code, CrPC, CPC, Contract Act 1872, Arbitration Act 2001).\n"
+            "- Always include the unofficial-translation disclaimer (official Arabic text is final), note this is general info not legal advice, "
+            "and refer real cases to the Bangladesh Embassy in Riyadh / Consulate General in Jeddah or a licensed Saudi lawyer."
+        )
+    elif user_role in ("LAWYER", "LAWYER_RESEARCH"):
         role_guidance = (
             "USER PROFILE: Legal Professional / Advocate.\n"
             "- Provide deep procedural rigor (referencing CPC/CrPC/Limitation Act rules where applicable).\n"
@@ -666,7 +909,8 @@ async def generate_answer_node(state: QAState) -> dict:
 
     try:
         llm = get_llm()
-        messages = [SystemMessage(content=SYSTEM_QA_PROMPT)]
+        active_system_prompt = SYSTEM_SAUDI_QA_PROMPT if is_sa else SYSTEM_QA_PROMPT
+        messages = [SystemMessage(content=active_system_prompt)]
         if history_messages:
             # Retain the 3 most recent conversation turns
             messages.extend(history_messages[-3:])

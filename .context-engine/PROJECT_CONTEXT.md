@@ -72,7 +72,8 @@
 | `app/services/retriever.py` | Production hybrid retriever (Targeted Scroll + Dense Search + Fusion) | `ProductionHybridRetriever`, `hybrid_retriever` | `app.services.vector_store`, `app.services.query_analyzer`, `app.services.legal_normalizer` |
 | `app/services/legal_normalizer.py` | Act alias resolution and Bengali/English section normalization | `resolve_act_robust`, `normalize_act`, `normalize_section`, `get_section_variants` | `act_aliases.json` |
 | `app/services/query_analyzer.py` | Dynamic LLM-driven legal query analyzer and act/section extractor | `analyze_query_dynamically`, `AnalyzedQuery` | `app.services.llm_provider` |
-| `app/services/verifier.py` | Statutory citation and precedent verifier via remote MCP | `CitationVerifier`, `verifier` | `mcp`, `app.services.mcp_server` |
+| `app/services/saudi_laws.py` | Saudi Arabia Phase 1 JSON-direct legal corpus (10 laws, 781 articles + 182 regulations = 963 docs; no Qdrant/embeddings yet) | `search_saudi_laws`, `lookup_saudi_article`, `get_saudi_corpus_stats`, `load_saudi_corpus` | `json`, `functools`, `re` |
+| `app/services/verifier.py` | Statutory citation and precedent verifier via remote MCP (BD) or local check (SA Phase 1) | `CitationVerifier`, `verifier` | `mcp`, `app.services.mcp_server` |
 | `app/services/mcp_server.py` | FastMCP standalone server for live web search and citation verification | `mcp`, `search_live_bd_judgements`, `get_statute_by_section`, `verify_legal_citation` | `mcp.server.fastmcp`, `tavily`, `duckduckgo_search` |
 | `app/services/voice.py` | Voice Mode STT (Gemini multimodal primary for Bangla/Banglish/auto + `whisper-large-v3-turbo` via Groq for English/fallback) and Microsoft Edge Neural TTS (`edge-tts`) | `transcribe_audio`, `synthesize_speech`, `prepare_text_for_tts`, `resolve_tts_voice` | `groq`, `google-genai`, `edge_tts`, `app.core.security` |
 | `app/services/ingestion.py` | Document parser (PDF, DOCX, Images). OCR is the DEFAULT path; a PDF page is read directly only when its text layer is positively verified as clean English digital text (`_is_digital_text_trustworthy`), otherwise it is rendered and OCR'd per page | `DocumentProcessor`, `extract_text_from_file`, `_is_digital_text_trustworthy`, `_should_run_pdf_ocr`, `_run_hybrid_ocr` | `pypdf`, `docx`, `pdf2image`/`pypdfium2`, `chrome_lens_py`, `google-cloud-vision` |
@@ -103,7 +104,7 @@
   - `withdrawal_requests`: Lawyer payout requests via bKash, Nagad, Rocket, or Bank Transfer.
   - `contracts`: Metadata and storage pointers for uploaded contract files.
   - `contract_memos`: AI risk audit outputs, clause assessments, and HITL verification lifecycle states.
-  - `chat_sessions`: Scoped legal conversations with message count tracking and auto-summaries.
+  - `chat_sessions`: Scoped legal conversations with `jurisdiction` (`bd` default / `sa` Saudi Phase 1), message count tracking, and auto-summaries.
   - `chat_messages`: User and AI messages, statutory citations, cited cases, and latency.
   - `payments`: SSLCommerz checkout sessions, gateway telemetry (`val_id`, `bank_tran_id`, `card_type`), and fulfillment status.
   - `system_configs`: Platform-wide settings, Instant Judge Mode flag, and fixed lawyer routing for demo evaluation.

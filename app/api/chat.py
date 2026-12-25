@@ -27,7 +27,7 @@ from app.models.user import User, UserRole, CreditTxType
 from app.models.chat import ChatSession, ChatMessage, ChatMode
 from app.models.lawyer import LawyerProfile
 from app.models.memo import ContractMemo, Contract, HITLStatus
-from app.agents.qa_graph import qa_graph
+from app.agents.qa_graph import qa_graph, should_auto_switch_to_saudi
 from app.services.llm_provider import get_llm
 from app.services.verifier import verifier 
 from app.services.metrics import track_event, timed_event
@@ -67,6 +67,7 @@ class CreateSessionRequest(BaseModel):
     mode: str = Field(default="GENERAL", description="GENERAL, LAWYER_RESEARCH, or USER_CONTRACT")
     title: Optional[str] = None
     contract_id: Optional[int] = None
+    jurisdiction: str = Field(default="bd", description="Jurisdiction pack code: 'bd' (Bangladesh) or 'sa' (Saudi Arabia Phase 1)")
 
 class RenameSessionRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=120)
@@ -88,7 +89,12 @@ class ChatResponse(BaseModel):
 # ──────────────────────────────────────────────────────────
 
 # ✅ FIX: Made async to support the new MCP-based verifier
-async def _format_agent_output(structured_response: dict, raw_answer: str, retrieved_docs: list) -> StructuredLegalResponse:
+async def _format_agent_output(
+    structured_response: dict,
+    raw_answer: str,
+    retrieved_docs: list,
+    jurisdiction: str = "bd",
+) -> StructuredLegalResponse:
     """
     Takes the LLM's JSON output, strictly verifies citations against retrieved docs,
     and returns a safe StructuredLegalResponse.
@@ -110,9 +116,10 @@ async def _format_agent_output(structured_response: dict, raw_answer: str, retri
     raw_sections = structured_response.get("cited_sections", [])
     raw_cases = structured_response.get("cited_cases", [])
 
-    # 1. STRICT VERIFICATION: Cross-check with retrieved context
-    # ✅ FIX: Added await
-    verification = await verifier.verify_structured_response(structured_response, retrieved_docs)
+    # 1. STRICT VERIFICATION: BD uses anti-repeal + MCP; SA verifies locally against retrieved Saudi docs
+    verification = await verifier.verify_structured_response(
+        structured_response, retrieved_docs, jurisdiction=jurisdiction
+    )
     
     # 2. Filter Sections
     final_sections = []
@@ -200,6 +207,10 @@ async def create_session(
     valid_modes = [ChatMode.GENERAL.value, ChatMode.LAWYER_RESEARCH.value, ChatMode.USER_CONTRACT.value]
     if payload.mode not in valid_modes:
         raise HTTPException(400, f"Invalid mode. Use {', '.join(valid_modes)}.")
+
+    jurisdiction = (payload.jurisdiction or "bd").strip().lower()
+    if jurisdiction not in ("bd", "sa"):
+        raise HTTPException(400, "Invalid jurisdiction. Use 'bd' or 'sa'.")
     
     if payload.mode == ChatMode.LAWYER_RESEARCH.value and current_user.role != UserRole.LAWYER:
         raise HTTPException(403, "Only lawyers can use LAWYER_RESEARCH mode.")
@@ -234,8 +245,9 @@ async def create_session(
 
     session = ChatSession(
         user_id=current_user.id,
-        title=payload.title or "Contract Chat",
+        title=payload.title or ("Saudi Legal Query" if jurisdiction == "sa" else "Contract Chat"),
         session_mode=payload.mode,
+        jurisdiction=jurisdiction,
         scoped_contract_id=scoped_contract_id,
         tier_at_creation=get_tier_key(current_user),
         session_limit=get_session_limit(current_user),
@@ -248,6 +260,7 @@ async def create_session(
     return {
         "session_id": session.id,
         "mode": session.session_mode,
+        "jurisdiction": session.jurisdiction,
         "message_limit": get_session_limit(current_user) if is_unlimited_demo_user(current_user) else session.session_limit,
         "title": session.title
     }
@@ -273,6 +286,7 @@ async def list_sessions(
             "session_id": s.id,
             "title": s.title,
             "mode": s.session_mode,
+            "jurisdiction": getattr(s, "jurisdiction", "bd") or "bd",
             "message_count": s.message_count,
             "message_limit": get_session_limit(current_user) if is_unlimited_demo_user(current_user) else s.session_limit,
             "created_at": s.created_at,
@@ -303,6 +317,7 @@ async def get_session_history(
     return {
         "session_id": session.id,
         "mode": session.session_mode,
+        "jurisdiction": getattr(session, "jurisdiction", "bd") or "bd",
         "message_count": session.message_count,
         "message_limit": get_session_limit(current_user) if is_unlimited_demo_user(current_user) else session.session_limit,
         "messages": [
@@ -544,9 +559,16 @@ def _lookup_statute_sync(act_name: str, section_number: str) -> Dict[str, Any]:
 async def lookup_statute_section(
     section: str = Query(..., min_length=1, max_length=100),
     act: str = Query("", max_length=300),
+    jurisdiction: str = Query("bd", max_length=10),
     current_user: User = Depends(get_current_user),
 ):
     """Fetch full verbatim text of a statutory section for the UI popup drawer (0 credits)."""
+    jur = (jurisdiction or "bd").strip().lower()
+    if jur == "sa":
+        from app.services.saudi_laws import lookup_saudi_article
+        return await asyncio.to_thread(lookup_saudi_article, act, section)
+    if jur != "bd":
+        raise HTTPException(400, "Invalid jurisdiction. Use 'bd' or 'sa'.")
     return await asyncio.to_thread(_lookup_statute_sync, act, section)
 
 
@@ -679,6 +701,24 @@ async def _prepare_chat_turn(
     raw_history = (await db.execute(history_stmt)).scalars().all()
     raw_history.reverse()
 
+    # Safe auto-detect + sticky fresh-session promotion:
+    # A brand-new (0-message) non-contract BD session asking a pure Saudi question
+    # (no Bangladesh/return/comparison context) is promoted and locked to 'sa' so
+    # subsequent follow-ups stay in Saudi mode without requiring a frontend toggle.
+    current_jur = (getattr(session, "jurisdiction", "bd") or "bd").strip().lower()
+    is_fresh_general_session = (
+        current_jur == "bd"
+        and not raw_history
+        and (session.message_count or 0) == 0
+        and not contract_context
+        and session.session_mode not in (ChatMode.USER_CONTRACT.value, ChatMode.CONTRACT_REVIEW.value)
+    )
+    if is_fresh_general_session and should_auto_switch_to_saudi(scrubbed_query):
+        session.jurisdiction = "sa"
+        logger.info(
+            f"[Chat] Auto-promoted fresh session {session.id} to jurisdiction='sa'"
+        )
+
     formatted_chat_history = []
     is_follow_up_to_clarification = False
 
@@ -700,6 +740,7 @@ async def _prepare_chat_turn(
         "contract_id": session.scoped_contract_id,
         "contract_context": contract_context,
         "language": lang,
+        "jurisdiction": getattr(session, "jurisdiction", "bd") or "bd",
         "query_type": None,
         "needs_case_law": False,
         "structured_response": None,
@@ -732,6 +773,7 @@ async def _finalize_chat_turn(
         structured_response_json,
         raw_answer,
         retrieved_docs,
+        jurisdiction=getattr(session, "jurisdiction", "bd") or "bd",
     )
 
     if structured_response_json:

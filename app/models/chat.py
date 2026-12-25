@@ -54,6 +54,9 @@ class ChatSession(Base):
     session_mode: Mapped[str] = mapped_column(
         String(30), default=ChatMode.GENERAL.value, index=True
     )
+    jurisdiction: Mapped[str] = mapped_column(
+        String(10), default="bd", server_default="bd", nullable=False, index=True
+    )
     scoped_contract_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("contracts.id", ondelete="SET NULL"),
         nullable=True, index=True

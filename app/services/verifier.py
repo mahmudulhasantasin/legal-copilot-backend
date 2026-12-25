@@ -132,15 +132,23 @@ class CitationVerifier:
 
         return {"citation_verified": all_matched, "citations": verified_citations}
 
-    # ✅ Async: calls the remote MCP server for strict verification
-    async def verify_structured_response(self, parsed_json: dict, retrieved_docs: List[dict]) -> dict:
+    # ✅ Async: calls the remote MCP server for strict verification (BD) or local check (SA)
+    async def verify_structured_response(
+        self,
+        parsed_json: dict,
+        retrieved_docs: List[dict],
+        jurisdiction: str = "bd",
+    ) -> dict:
         """
-        [NEW STRICT VERIFIER] Verifies the LLM's JSON output against the remote MCP server.
-        Checks if the cited sections actually exist in the Bangladesh Legal Qdrant Database.
+        [NEW STRICT VERIFIER] Verifies the LLM's JSON output.
+        - jurisdiction == "bd" (default): BD repealed-law gate + remote BD MCP (with local regex fallback).
+        - jurisdiction == "sa": strictly local verification against retrieved Saudi docs
+          (never hits the BD MCP server or BD repealed-law gate).
         """
         if not parsed_json:
             return {"all_valid": False, "verified_sections": [], "verified_cases": []}
 
+        jurisdiction_norm = (jurisdiction or "bd").strip().lower()
         cited_sections = parsed_json.get("cited_sections", []) or []
         cited_cases = parsed_json.get("cited_cases", []) or []
 
@@ -166,7 +174,53 @@ class CitationVerifier:
         verified_sections = []
         all_sections_valid = True
 
-        # 2. Verify Statutory Sections via deterministic anti-repeal gate + MCP (with local regex fallback)
+        # 2. Saudi Phase 1 path: local verification strictly against retrieved Saudi docs
+        if jurisdiction_norm == "sa":
+            for sec in cited_sections:
+                raw_act_name = str(sec.get("act", "")).strip()
+                raw_sec_num = str(sec.get("section", "")).strip()
+                sec_norm = raw_sec_num.translate(BN_TO_EN_DIGITS)
+                sec_clean = re.sub(
+                    r'(article|art\.?|section|sec\.?|অনুচ্ছেদ|ধারা|[\{\}\[\]\(\)])',
+                    '',
+                    sec_norm,
+                    flags=re.IGNORECASE,
+                ).strip()
+                if not sec_clean:
+                    continue
+
+                sec_pat = rf"\b{re.escape(sec_clean.lower())}\b"
+                act_tokens = [
+                    t for t in re.findall(r"[a-z0-9\u0980-\u09ff]{3,}", raw_act_name.lower())
+                    if t not in {"the", "act", "law", "saudi", "arabia", "আইন", "সৌদি"}
+                ]
+                if act_tokens and statute_docs:
+                    is_valid = any(
+                        any(tok in doc_act or tok in doc_blob for tok in act_tokens)
+                        and re.search(sec_pat, doc_blob)
+                        for doc_act, doc_blob in statute_docs
+                    )
+                else:
+                    is_valid = any(
+                        re.search(sec_pat, doc_blob) for _, doc_blob in statute_docs
+                    ) or bool(re.search(sec_pat, statute_context))
+
+                verified_sections.append({
+                    "act": sec.get("act"),
+                    "section": sec.get("section"),
+                    "valid": is_valid,
+                    "status": "Verified against Saudi JSON pack" if is_valid else "Unverified (not in retrieved Saudi context)",
+                })
+                if not is_valid:
+                    all_sections_valid = False
+
+            return {
+                "all_valid": all_sections_valid,
+                "verified_sections": verified_sections,
+                "verified_cases": [],
+            }
+
+        # 3. Verify Statutory Sections via deterministic anti-repeal gate + MCP (with local regex fallback)
         repealed_entries: List[Dict[str, Any]] = []
         pending_sections: List[Tuple[dict, str, str]] = []
         for sec in cited_sections:

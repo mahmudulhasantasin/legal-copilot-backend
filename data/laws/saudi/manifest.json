@@ -1,0 +1,120 @@
+{
+  "source_artifact_url": "https://claude.ai/artifact/XoG7g1oacngEHByCoSYGQw",
+  "source_frame_url": "https://f967b02d-b741-4f76-80d7-6c8f78ecd570.frame.claudeusercontent.com/_f/1797064313-f7b9/?__frame_v=manifest.1fd90919a95e1787.json",
+  "extracted_at": "2026-12-25",
+  "extractor_script": "scripts/extract_saudi_laws.py",
+  "jurisdiction": "Saudi Arabia",
+  "jurisdiction_code": "sa",
+  "totals": {
+    "laws": 10,
+    "articles": 781,
+    "regulations": 182,
+    "rag_docs": 963,
+    "topic_tags": 50
+  },
+  "per_law": {
+    "basic": {
+      "title_bn": "শাসনব্যবস্থার মৌলিক আইন",
+      "title_ar": "النظام الأساسي للحكم",
+      "category": "basic",
+      "act_no": "আ/৯০",
+      "published_date": "২৭/৮/১৪১২ হি.",
+      "articles": 83,
+      "regulations": 0,
+      "raw_items_incl_intro": 84
+    },
+    "tasattur": {
+      "title_bn": "বেনামি ব্যবসা (তাসাত্তুর) দমন আইন",
+      "title_ar": "نظام مكافحة التستر",
+      "category": "expat",
+      "act_no": "ম/৪",
+      "published_date": "১/১/১৪৪২ হি.",
+      "articles": 20,
+      "regulations": 0,
+      "raw_items_incl_intro": 21
+    },
+    "drugs": {
+      "title_bn": "মাদকদ্রব্য ও মনোপ্রভাবক পদার্থ নিয়ন্ত্রণ আইন",
+      "title_ar": "نظام مكافحة المخدرات والمؤثرات العقلية",
+      "category": "criminal",
+      "act_no": "ম/৩৯",
+      "published_date": "৮/৭/১৪২৬ হি.",
+      "articles": 74,
+      "regulations": 0,
+      "raw_items_incl_intro": 75
+    },
+    "cyber": {
+      "title_bn": "সাইবার অপরাধ দমন আইন",
+      "title_ar": "نظام مكافحة جرائم المعلوماتية",
+      "category": "criminal",
+      "act_no": "ম/১৭",
+      "published_date": "৮/৩/১৪২৮ হি.",
+      "articles": 16,
+      "regulations": 0,
+      "raw_items_incl_intro": 17
+    },
+    "harassment": {
+      "title_bn": "যৌন হয়রানি প্রতিরোধ আইন",
+      "title_ar": "نظام مكافحة جريمة التحرش",
+      "category": "criminal",
+      "act_no": "ম/৯৬",
+      "published_date": "১৬/৯/১৪৩৯ হি.",
+      "articles": 8,
+      "regulations": 0,
+      "raw_items_incl_intro": 9
+    },
+    "trafficking": {
+      "title_bn": "মানবপাচার অপরাধ দমন আইন",
+      "title_ar": "نظام مكافحة جرائم الاتجار بالأشخاص",
+      "category": "criminal",
+      "act_no": "ম/৪০",
+      "published_date": "২১/৭/১৪৩০ হি.",
+      "articles": 17,
+      "regulations": 0,
+      "raw_items_incl_intro": 18
+    },
+    "bribery": {
+      "title_bn": "ঘুষবিরোধী আইন",
+      "title_ar": "نظام مكافحة الرشوة",
+      "category": "criminal",
+      "act_no": "ম/৩৬",
+      "published_date": "২৯/১২/১৪১২ হি.",
+      "articles": 23,
+      "regulations": 0,
+      "raw_items_incl_intro": 24
+    },
+    "labor": {
+      "title_bn": "সৌদি শ্রম আইন",
+      "title_ar": "نظام العمل",
+      "category": "labor",
+      "act_no": "ম/৫১",
+      "published_date": "২৩/৮/১৪২৬ হি.",
+      "articles": 250,
+      "regulations": 0,
+      "raw_items_incl_intro": 251
+    },
+    "iqama": {
+      "title_bn": "ইকামা (বসবাস) আইন",
+      "title_ar": "نظام الإقامة",
+      "category": "expat",
+      "act_no": "",
+      "published_date": "১১/৯/১৩৭১ হি.",
+      "articles": 68,
+      "regulations": 0,
+      "raw_items_incl_intro": 69
+    },
+    "ijraat": {
+      "title_bn": "ফৌজদারি কার্যবিধি আইন",
+      "title_ar": "نظام الإجراءات الجزائية",
+      "category": "criminal",
+      "act_no": "ম/২",
+      "published_date": "২২/১/১৪৩৫ হি.",
+      "articles": 222,
+      "regulations": 182,
+      "raw_items_incl_intro": 222
+    }
+  },
+  "disclaimer": "Unofficial Bangla translation from the artifact; official Arabic text is final. Not legal advice. Article titles/tags are editorial additions, not part of the law.",
+  "rag_corpus_file": "all_saudi_laws.json",
+  "ingest_note": "Point scripts/reingest_small.py (parameterized) at all_saudi_laws.json with collection sa_laws_e5_small and jurisdiction='sa'. Intro items (no=0) are excluded from the RAG corpus and kept only in per-law files."
+}

@@ -139,8 +139,8 @@ async def get_pitch_deck():
         },
         "traction_and_metrics": "Refer to /api/platform/metrics for live latency, citation accuracy, and usage data.",
         "global_scalability": {
-            "strategy": "Jurisdiction-agnostic core. Bangladesh is the beachhead; India, Pakistan, and UAE are next.",
-            "expansion_timeline": "India (Q1 2027), Pakistan (Q2 2027), UAE (Q3 2027)"
+            "strategy": "Jurisdiction-agnostic core. Bangladesh (Qdrant RAG) is the beachhead; Saudi Arabia Phase 1 pack (JSON-direct, 781 articles + 182 regulations) is live for diaspora probashis. India, Pakistan, and UAE are next.",
+            "expansion_timeline": "Saudi Arabia Phase 1 (Live, JSON-direct) · Saudi Phase 2 Qdrant (Next) · India (Q1 2027), Pakistan (Q2 2027), UAE (Q3 2027)"
         },
         "the_ask": "$500K Seed round to expand the legal data engineering team and launch in 3 new South Asian jurisdictions."
     }
@@ -156,15 +156,31 @@ async def get_jurisdictions():
     Proves the 'Global Scalability' rubric. 
     Shows that adding a country requires 0 lines of code change, just data ingestion.
     """
+    from app.services.saudi_laws import get_saudi_corpus_stats
+    sa_stats = get_saudi_corpus_stats()
     return {
         "active_jurisdictions": [
             {
                 "code": "bd",
                 "name": "Bangladesh",
                 "status": "Live",
+                "retrieval_mode": "Qdrant Hybrid RAG",
                 "statutes_ingested": 38378,
                 "languages": ["Bengali", "English", "Banglish"],
                 "payment_gateway": "SSLCommerz"
+            },
+            {
+                "code": "sa",
+                "name": "Saudi Arabia",
+                "status": "Live (Phase 1 — JSON-direct)",
+                "retrieval_mode": "JSON-direct keyword & article lookup (no Qdrant/embeddings yet)",
+                "laws_count": sa_stats["laws"],
+                "articles_count": sa_stats["articles"],
+                "regulations_count": sa_stats["regulations"],
+                "total_docs": sa_stats["total_docs"],
+                "languages": ["Bengali", "English", "Banglish"],
+                "disclaimer": sa_stats["disclaimer"],
+                "scope_note": "Chat research & 0-credit article lookup live; Saudi contract audit & Qdrant embeddings are Phase 2."
             }
         ],
         "planned_jurisdictions": [

@@ -66,6 +66,8 @@ async def lifespan(app: FastAPI):
 
                 # Auto-migrate missing columns on existing PostgreSQL tables
                 migration_sqls = [
+                    "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS jurisdiction VARCHAR(10) DEFAULT 'bd' NOT NULL;",
+                    "CREATE INDEX IF NOT EXISTS ix_chat_sessions_jurisdiction ON chat_sessions (jurisdiction);",
                     "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS suggested_follow_ups JSON;",
                     "ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_session_key VARCHAR(120);",
                     "ALTER TABLE payments ADD COLUMN IF NOT EXISTS val_id VARCHAR(120);",

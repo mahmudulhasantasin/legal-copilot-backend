@@ -17,6 +17,7 @@ class QAState(TypedDict):
     contract_id: Optional[int]
     contract_context: Optional[str]
     language: Optional[str]
+    jurisdiction: Optional[str]                   # "bd" (default) or "sa"
     
     # Query classification and live case law tracking
     query_type: Optional[str]                     # "ANSWERABLE", "NEEDS_CLARIFICATION", "OUT_OF_SCOPE"
